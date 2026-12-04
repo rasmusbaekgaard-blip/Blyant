@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -63,6 +64,7 @@ class MainActivity : BaseExportActivity() {
     private lateinit var btnNext: Button
     private lateinit var btnLayer: Button
     private lateinit var btnRuler: Button
+    private lateinit var btnSketch: Button
 
     private var nb: NotebookMeta? = null
     private var pageIndex = 0
@@ -130,6 +132,16 @@ class MainActivity : BaseExportActivity() {
             max = 1000
             progress = (((value - lo) / (hi - lo)) * 1000).roundToInt().coerceIn(0, 1000)
             layoutParams = LinearLayout.LayoutParams(dp(200), LinearLayout.LayoutParams.WRAP_CONTENT)
+            // Forhindr at værktøjslinjen scroller, mens skyderen trækkes.
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
                     val v = lo + (hi - lo) * p / 1000f
@@ -172,6 +184,7 @@ class MainActivity : BaseExportActivity() {
         btnSmudge = toolButton("Udtvær") { selectTool(ToolId.SMUDGE) }
         btnLayer = toolButton("Lag: Rent") { toggleLayer() }
         btnRuler = toolButton("Lineal") { toggleRuler() }
+        btnSketch = toolButton("Skitse: vist") { toggleSketchVisible() }
         btnUndo = toolButton("Fortryd") { drawing.undo() }
         btnRedo = toolButton("Gendan") { drawing.redo() }
         btnPaper = toolButton("Papir") { cyclePaper() }
@@ -187,6 +200,7 @@ class MainActivity : BaseExportActivity() {
         row1.addView(btnPencil); row1.addView(btnEraser); row1.addView(btnSmudge)
         row1.addView(separator())
         row1.addView(btnLayer)
+        row1.addView(btnSketch)
         row1.addView(toolButton("Lag…") { showLayerDialog() })
         row1.addView(btnRuler)
         row1.addView(separator())
@@ -353,6 +367,8 @@ class MainActivity : BaseExportActivity() {
         btnRuler.setBackgroundColor(if (drawing.rulerVisible) selectedBg else Color.TRANSPARENT)
         btnLayer.text = if (drawing.activeLayer == DrawingView.SKETCH) "Lag: Skitse" else "Lag: Rent"
         btnLayer.setBackgroundColor(if (drawing.activeLayer == DrawingView.SKETCH) 0xFFCFE0F5.toInt() else Color.TRANSPARENT)
+        btnSketch.text = if (drawing.sketchVisible) "Skitse: vist" else "Skitse: skjult"
+        btnSketch.setBackgroundColor(if (drawing.sketchVisible) Color.TRANSPARENT else 0xFFFFE2B8.toInt())
         btnUndo.isEnabled = drawing.canUndo
         btnUndo.alpha = if (drawing.canUndo) 1f else 0.35f
         btnRedo.isEnabled = drawing.canRedo
@@ -375,6 +391,15 @@ class MainActivity : BaseExportActivity() {
         drawing.activeLayer = if (drawing.activeLayer == DrawingView.INK) DrawingView.SKETCH else DrawingView.INK
         if (drawing.activeLayer == DrawingView.SKETCH && !drawing.sketchVisible) {
             drawing.sketchVisible = true; prefs.sketchVisible = true
+        }
+        updateButtons()
+    }
+
+    private fun toggleSketchVisible() {
+        drawing.sketchVisible = !drawing.sketchVisible
+        prefs.sketchVisible = drawing.sketchVisible
+        if (!drawing.sketchVisible && drawing.activeLayer == DrawingView.SKETCH) {
+            drawing.activeLayer = DrawingView.INK // tegn ikke på et skjult lag
         }
         updateButtons()
     }
@@ -618,6 +643,7 @@ class MainActivity : BaseExportActivity() {
         col.addView(header("Skitselag"))
         col.addView(switch("Vis skitselag", drawing.sketchVisible) {
             drawing.sketchVisible = it; prefs.sketchVisible = it
+            updateButtons()
         })
         col.addView(switch("Vis skitsen i blå", drawing.sketchBlue) {
             drawing.sketchBlue = it; prefs.sketchBlue = it
