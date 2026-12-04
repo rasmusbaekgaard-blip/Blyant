@@ -185,12 +185,14 @@ object Paper {
     }
 
     /** Maling for et lag: ganges på, med gennemsigtighed og evt. blå skitsefarve. */
-    fun layerPaint(l: LayerMeta): Paint =
-        if (l.isSketch) sketchPaint(l.opacity, true)
-        else Paint(Paint.FILTER_BITMAP_FLAG).apply {
+    fun layerPaint(l: LayerMeta): Paint = when {
+        l.isSketch -> sketchPaint(l.opacity, true)
+        l.isLight -> Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = (l.opacity * 255).toInt().coerceIn(0, 255) }
+        else -> Paint(Paint.FILTER_BITMAP_FLAG).apply {
             blendMode = BlendMode.MULTIPLY
             alpha = (l.opacity * 255).toInt().coerceIn(0, 255)
         }
+    }
 
     /** Sætter en side sammen: papir, underlag, mønster og synlige lag (nederst først). */
     fun renderPage(
@@ -198,7 +200,7 @@ object Paper {
         paperType: Int, tone: Int, texture: Boolean, o: RenderOpts
     ): Bitmap {
         val used = layers.filter { (l, _) -> l.visible && (o.sketch || !l.isSketch) }
-        val r = if (o.crop) contentBounds(w, h, used.map { it.second }) else Rect(0, 0, w, h)
+        val r = if (o.crop) contentBounds(w, h, used.map { it.second to it.first.isLight }) else Rect(0, 0, w, h)
         val out = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.translate(-r.left.toFloat(), -r.top.toFloat())
@@ -214,15 +216,16 @@ object Paper {
     }
 
     /** Område med streger + lidt luft. Hele siden hvis den er tom. */
-    fun contentBounds(w: Int, h: Int, bitmaps: List<Bitmap>, pad: Int = 40): Rect {
+    fun contentBounds(w: Int, h: Int, bitmaps: List<Pair<Bitmap, Boolean>>, pad: Int = 40): Rect {
         val row = IntArray(w)
         var minX = w; var minY = h; var maxX = -1; var maxY = -1
-        for (bmp in bitmaps) {
+        for ((bmp, isLight) in bitmaps) {
             for (y in 0 until h) {
                 bmp.getPixels(row, 0, w, 0, y, w, 1)
                 for (x in 0 until w) {
                     val c = row[x]
-                    val dark = min(min((c shr 16) and 0xFF, (c shr 8) and 0xFF), c and 0xFF) < 240
+                    val dark = if (isLight) ((c ushr 24) and 0xFF) > 20
+                    else min(min((c shr 16) and 0xFF, (c shr 8) and 0xFF), c and 0xFF) < 240
                     if (dark) {
                         if (x < minX) minX = x
                         if (x > maxX) maxX = x

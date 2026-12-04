@@ -31,6 +31,8 @@ class LayerMeta(
 ) {
     fun copy() = LayerMeta(id, name, visible, locked, opacity, tint)
     val isSketch get() = tint == 1
+    /** Højlyslag: gennemsigtigt, farver dækker (hvid på farvet papir). */
+    val isLight get() = tint == 2
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("visible", visible)
         .put("locked", locked).put("opacity", opacity.toDouble()).put("tint", tint)
@@ -256,7 +258,10 @@ class DrawingStore(ctx: Context) {
     fun loadPage(id: String, w: Int, h: Int, p: PageMeta, withHistory: Boolean = false): PageBitmaps {
         val pd = pageDir(id, p.id)
         val layers = LinkedHashMap<Int, Bitmap>()
-        for (l in p.layers) layers[l.id] = decodeMutable(File(pd, LayerMeta.fileName(l.id))) ?: blank(w, h)
+        for (l in p.layers) {
+            layers[l.id] = decodeMutable(File(pd, LayerMeta.fileName(l.id)))
+                ?: if (l.isLight) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) else blank(w, h)
+        }
         val under = if (p.hasUnder) decodeMutable(File(pd, "under.jpg")) else null
         val masks = HashMap<Int, Bitmap>()
         for (l in p.layers) masks[l.id] = readMask(File(pd, LayerMeta.maskName(l.id)), w, h) ?: MaskIO.blank(w, h)
@@ -445,6 +450,7 @@ class Prefs(ctx: Context) {
     var color by IntPref("color", 0)
     var hardCharcoal by IntPref("hardCharcoal", 2)
     var hardColor by IntPref("hardColor", 1)
+    var lastCustom by IntPref("lastCustom", 0xFF2F6CC0.toInt())
     var customColors: List<Int>
         get() = (sp.getString("customColors", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }
         set(v) = sp.edit().putString("customColors", v.joinToString(",")).apply()

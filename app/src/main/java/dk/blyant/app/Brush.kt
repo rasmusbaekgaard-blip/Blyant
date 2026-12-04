@@ -63,6 +63,7 @@ object Palette {
 
     fun nameOf(color: Int): String {
         if (color == 0) return "Grafit"
+        if (color or 0xFF000000.toInt() == Color.WHITE) return "Hvid"
         val i = colors.indexOf(color)
         return if (i >= 0) names[i] else "Egen farve"
     }
@@ -190,9 +191,18 @@ class PencilBrush {
      * Farvet udgave af en tekstur: kornet bevares, farven udskiftes, og den lægges på
      * med MULTIPLY — som gennemsigtige farveblyanter (gul over blå bliver grøn).
      */
-    fun tinted(base: Paint, color: Int) = Paint(base).apply {
+    fun tinted(base: Paint, color: Int, multiply: Boolean = true) = Paint(base).apply {
         colorFilter = PorterDuffColorFilter(color or 0xFF000000.toInt(), PorterDuff.Mode.SRC_IN)
-        blendMode = BlendMode.MULTIPLY
+        if (multiply) blendMode = BlendMode.MULTIPLY
+    }
+
+    companion object {
+        /** Lys farve? (hvid, lyse pasteller) — skal dække i stedet for at blandes. */
+        fun isLight(color: Int): Boolean {
+        if (color == 0) return false
+            val l = 0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)
+            return l > 215f
+        }
     }
 }
 
@@ -204,7 +214,9 @@ class StrokePainter(
     private val brush: PencilBrush,
     private val s: Stroke,
     private val layer: Bitmap,
-    mask: Bitmap? = null
+    mask: Bitmap? = null,
+    /** Højlyslag: gennemsigtigt lag, hvor farver dækker (hvid kridt på farvet papir). */
+    private val light: Boolean = false
 ) {
     private var painted = 0
     private var leftover = 0f
@@ -221,7 +233,11 @@ class StrokePainter(
 
     // Maling til blyant (grafit eller farve)
     private val basePaint = if (s.media == Media.CHARCOAL) brush.charcoal else brush.graphite[hardIdx]
-    private val drawPaint = if (s.color != 0) brush.tinted(basePaint, s.color) else basePaint
+    private val drawPaint = when {
+        s.color != 0 -> brush.tinted(basePaint, s.color, multiply = !light)
+        else -> basePaint
+    }
+    private val lift = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
     private val dustPaint = if (s.color != 0) Paint(brush.dust).apply { color = s.color } else brush.dust
 
     // Udtværing
@@ -310,9 +326,15 @@ class StrokePainter(
         when (s.tool) {
             ToolId.ERASER -> {
                 val a = if (s.strength > 0.5f) (30 + 225 * p).toInt().coerceIn(0, 255) else 255
-                brush.eraser.alpha = a
                 val r = radius(p)
-                c.drawCircle(x, y, r, brush.eraser)
+                if (light) {
+                    lift.shader = null
+                    lift.alpha = a
+                    c.drawCircle(x, y, r, lift)
+                } else {
+                    brush.eraser.alpha = a
+                    c.drawCircle(x, y, r, brush.eraser)
+                }
                 maskCanvas?.let { maskLift.alpha = a; it.drawCircle(x, y, r, maskLift) }
             }
             ToolId.KNEAD -> knead(c, x, y, p)
@@ -332,8 +354,14 @@ class StrokePainter(
             if (xi in 0 until m.width && yi in 0 until m.height) Color.alpha(m.getPixel(xi, yi)) / 255f else 0f
         } ?: 0f
         val a = ((6 + 40 * p) * (0.3f + 1.4f * s.strength) * lerp(0.7f, 1.6f, l)).toInt().coerceIn(1, 255)
-        brush.knead.alpha = a
-        c.drawCircle(x, y, r, brush.knead)
+        if (light) {
+            lift.shader = brush.knead.shader
+            lift.alpha = a
+            c.drawCircle(x, y, r, lift)
+        } else {
+            brush.knead.alpha = a
+            c.drawCircle(x, y, r, brush.knead)
+        }
         // Æltegummiet tager det løse materiale først
         maskCanvas?.let { maskLift.alpha = (a * 2).coerceAtMost(255); it.drawCircle(x, y, r * 0.8f, maskLift) }
     }
@@ -393,7 +421,7 @@ class StrokePainter(
             val b = Bitmap.createBitmap(bufR * 2, bufR * 2, Bitmap.Config.ARGB_8888)
             buf = b
             bufCanvas = Canvas(b).also {
-                it.drawColor(Color.WHITE)
+                if (!light) it.drawColor(Color.WHITE)
                 it.drawBitmap(layer, bufR - x, bufR - y, null)
             }
             return
@@ -413,17 +441,17 @@ class StrokePainter(
         // To dele: en mørknende del, der spreder pigmentet, og en blandende del, der blødgør.
         // Blyant blødgør mest; kul spreder mest og løfter kun lidt.
         smudgeDark.shader = sh
-        smudgeDark.alpha = (strength * lerp(0.35f, 0.95f, l) * 255).toInt().coerceIn(0, 255)
-        c.drawCircle(x, y, r, smudgeDark)
+        smudgeDark.alpha = if (light) 0 else (strength * lerp(0.35f, 0.95f, l) * 255).toInt().coerceIn(0, 255)
+        if (smudgeDark.alpha > 0) c.drawCircle(x, y, r, smudgeDark)
         smudgePaint.shader = sh
-        smudgePaint.alpha = (strength * lerp(0.45f, 0.12f, l) * 255).toInt().coerceIn(0, 255)
+        smudgePaint.alpha = (strength * (if (light) 0.8f else lerp(0.45f, 0.12f, l)) * 255).toInt().coerceIn(0, 255)
         c.drawCircle(x, y, r, smudgePaint)
         // Fingeren samler op: blyant skifter hurtigt farve, kul bliver "beskidt" og holder på pigmentet
         pickupPaint.alpha = lerp(150f, 60f, l).toInt()
         bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupPaint)
-        pickupDark.alpha = lerp(0f, 140f, l).toInt()
+        pickupDark.alpha = if (light) 0 else lerp(0f, 140f, l).toInt()
         if (pickupDark.alpha > 0) bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupDark)
-        if (l > 0.6f) {
+        if (l > 0.6f && !light) {
             bufCanvas!!.drawColor(0x04FFFFFF)
             if (rnd.nextFloat() < 0.25f) {
                 brush.dust.alpha = 15 + rnd.nextInt(35)

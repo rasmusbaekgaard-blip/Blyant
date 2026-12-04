@@ -72,6 +72,7 @@ class MainActivity : BaseExportActivity() {
     private lateinit var btnSmudge: ToolBtn
     private lateinit var btnLasso: ToolBtn
     private lateinit var btnKnead: ToolBtn
+    private lateinit var btnColor: ToolBtn
     private lateinit var btnFill: ToolBtn
     private lateinit var btnLayer: ToolBtn
     private lateinit var btnSketch: ToolBtn
@@ -257,6 +258,7 @@ class MainActivity : BaseExportActivity() {
         btnSmudge = btn(Icons.smudge(), "Udtvær") {
             if (drawing.tool == ToolId.SMUDGE) showSmudgePanel() else selectTool(ToolId.SMUDGE)
         }
+        btnColor = btn(Icons.colorDot(0), "Grafit") { showColorPanel() }
         btnKnead = btn(Icons.knead(), "Æltegummi") {
             if (drawing.tool == ToolId.KNEAD) showKneadPanel() else selectTool(ToolId.KNEAD)
         }
@@ -270,7 +272,7 @@ class MainActivity : BaseExportActivity() {
             selectTool(ToolId.LASSO)
             if (!drawing.hasSelection) toast("Tegn en ring om det, du vil flytte")
         }
-        bar.addView(group(btnPencil, btnTip, btnEraser, btnKnead, btnSmudge, btnFill, btnLasso))
+        bar.addView(group(btnPencil, btnTip, btnColor, btnEraser, btnKnead, btnSmudge, btnFill, btnLasso))
 
         // Lag
         btnLayer = btn(Icons.layers(), "Lag: Rent") { toggleLayer() }
@@ -434,6 +436,8 @@ class MainActivity : BaseExportActivity() {
             drawing.media == Media.CHARCOAL -> Icons.charcoal()
             else -> Icons.tip(TIP_GRAYS[h])
         }
+        btnColor.icon = Icons.colorDot(drawing.color)
+        btnColor.label = Palette.nameOf(drawing.color)
         val grade = Palette.gradeName(scaleKind(), drawing.hardness)
         val nm = when {
             drawing.media == Media.CHARCOAL -> if (grade == "Pilekul") "Pilekul" else "Kul $grade".lowercase().replaceFirstChar { it.uppercase() }
@@ -493,59 +497,11 @@ class MainActivity : BaseExportActivity() {
                     cornerRadius = 8 * density; setColor(Color.WHITE); setStroke(dp(1), 0xFFE0E0E0.toInt())
                 }
             }
-            col.addView(sectionTitle("Farve  (farver blandes som farveblyanter: gul over blå bliver grøn)"))
-            val swatches = ArrayList<ColorDot>()
-            fun pick(c: Int) {
-                val kindBefore = scaleKind()
-                drawing.color = c
-                prefs.color = c
-                swatches.forEach { it.selectedState = it.color == c }
-                preview.color = c
-                if (scaleKind() != kindBefore) {
-                    applyScaleHardness()
-                    refreshTip()
-                    showTipPanel()
-                    return
-                }
-                refreshTip()
-            }
-            val graphiteRow = chipRow()
-            val g = ColorDot(this, 0).apply { selectedState = drawing.color == 0; setOnClickListener { pick(0) } }
-            swatches.add(g)
-            graphiteRow.addView(g, LinearLayout.LayoutParams(dp(40), dp(40)))
-            graphiteRow.addView(TextView(this).apply { text = "  Grafit (sort/grå)"; textSize = 13f })
-            col.addView(graphiteRow)
-            for (rowIdx in 0 until 3) {
-                val row = chipRow()
-                for (k in 0 until 8) {
-                    val c = Palette.colors[rowIdx * 8 + k]
-                    val dot = ColorDot(this, c).apply {
-                        selectedState = drawing.color == c
-                        setOnClickListener { pick(c) }
-                        contentDescription = Palette.names[rowIdx * 8 + k]
-                    }
-                    swatches.add(dot)
-                    row.addView(dot, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
-                }
-                col.addView(row)
-            }
-            col.addView(sectionTitle("Egne farver  (tryk + for at vælge frit · hold for at fjerne)"))
-            val customRow = chipRow()
-            for (c in prefs.customColors) {
-                val dot = ColorDot(this, c).apply {
-                    selectedState = drawing.color == c
-                    setOnClickListener { pick(c) }
-                    setOnLongClickListener {
-                        prefs.customColors = prefs.customColors - c
-                        showTipPanel()
-                        true
-                    }
-                }
-                swatches.add(dot)
-                customRow.addView(dot, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
-            }
-            customRow.addView(btn(Icons.add(), "Vælg farve") { showColorPicker() })
-            col.addView(customRow)
+            col.addView(sectionTitle("Farve"))
+            col.addView(chipRow(
+                btn(Icons.colorDot(drawing.color), Palette.nameOf(drawing.color)) { showColorPanel() },
+                btn(Icons.add(), "Skift farve …") { showColorPanel() }
+            ))
             col.addView(sectionTitle("Materiale"))
             val mChips = ArrayList<ToolBtn>()
             val mIcons = listOf(Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
@@ -918,50 +874,115 @@ class MainActivity : BaseExportActivity() {
 
     // ---------- Fri farvevalg ----------
 
-    private fun showColorPicker() {
-        panel?.dismiss()
-        var chosen = if (drawing.color != 0) drawing.color else 0xFF2F6CC0.toInt()
-        val col = dialogColumn()
-        val preview = ColorDot(this, chosen)
-        val hex = TextView(this).apply { textSize = 15f; setPadding(dp(12), 0, 0, 0) }
-        fun hexOf(c: Int) = String.format("#%06X", c and 0xFFFFFF)
-        hex.text = hexOf(chosen)
-        val previewHolder = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+    private var lastLayerToast = 0L
+
+    /** Vælg farve. Lyse farver lægges på et dækkende højlyslag, så de kan ses på farvet papir. */
+    private fun pickColor(c: Int, fromWheel: Boolean = false) {
+        val kindBefore = scaleKind()
+        drawing.color = c
+        prefs.color = c
+        if (scaleKind() != kindBefore) applyScaleHardness()
+        if (drawing.tool != ToolId.PENCIL && drawing.tool != ToolId.FILL) selectTool(ToolId.PENCIL)
+        val now = System.currentTimeMillis()
+        if (PencilBrush.isLight(c)) {
+            val al = drawing.activeLayer
+            if (al?.isLight != true) {
+                val created = drawing.ensureLightLayer()
+                if (now - lastLayerToast > 3000) {
+                    toast(if (created) "Lyse farver tegnes på det nye lag \"Højlys\", så de dækker papiret"
+                    else "Tegner på laget \"Højlys\"")
+                    lastLayerToast = now
+                }
+            }
+        } else if (drawing.activeLayer?.isLight == true && !fromWheel) {
+            drawing.layerMetas.lastOrNull { !it.isLight && !it.isSketch }?.let {
+                drawing.setActiveLayer(it.id)
+                if (now - lastLayerToast > 3000) { toast("Tilbage på laget \"${it.name}\""); lastLayerToast = now }
+            }
         }
-        var dot = preview
-        previewHolder.addView(dot, LinearLayout.LayoutParams(dp(48), dp(48)))
-        previewHolder.addView(hex)
-        val picker = ColorPickerView(this, chosen) { c ->
-            chosen = c
-            hex.text = hexOf(c)
-            previewHolder.removeView(dot)
-            dot = ColorDot(this, c)
-            previewHolder.addView(dot, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
+        refreshTip()
+        updateButtons()
+    }
+
+    private fun showColorPanel() {
+        showPanel(btnColor, "Farve") { col ->
+            col.addView(hint("Farver blandes som farveblyanter: gul over blå bliver grøn. Lyse farver og hvid dækker i stedet – de tegnes på laget Højlys."))
+            val dots = ArrayList<ColorDot>()
+            fun mark(c: Int) = dots.forEach { it.selectedState = it.color == c }
+            fun dot(c: Int, label: String? = null): View {
+                val d = ColorDot(this, c).apply {
+                    selectedState = drawing.color == c
+                    setOnClickListener { pickColor(c); mark(c) }
+                    contentDescription = label
+                }
+                dots.add(d)
+                return d
+            }
+
+            // Grafit, hvid og den levende egen farve
+            col.addView(sectionTitle("Hurtigt"))
+            val quick = chipRow()
+            quick.addView(dot(0, "Grafit"), LinearLayout.LayoutParams(dp(44), dp(44)))
+            quick.addView(TextView(this).apply { text = "Grafit   "; textSize = 13f })
+            quick.addView(dot(Color.WHITE, "Hvid"), LinearLayout.LayoutParams(dp(44), dp(44)))
+            quick.addView(TextView(this).apply { text = "Hvid   "; textSize = 13f })
+            var customDot = ColorDot(this, prefs.lastCustom)
+            val customHolder = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            fun setCustomDot(c: Int) {
+                customHolder.removeView(customDot)
+                dots.remove(customDot)
+                customDot = ColorDot(this, c).apply {
+                    selectedState = drawing.color == c
+                    setOnClickListener { pickColor(prefs.lastCustom); mark(prefs.lastCustom) }
+                }
+                dots.add(customDot)
+                customHolder.addView(customDot, 0, LinearLayout.LayoutParams(dp(44), dp(44)))
+            }
+            customHolder.addView(TextView(this).apply { text = "Egen farve (følger hjulet)"; textSize = 13f })
+            setCustomDot(prefs.lastCustom)
+            quick.addView(customHolder)
+            col.addView(quick)
+
+            // 24 faste
+            col.addView(sectionTitle("Farveblyanter"))
+            for (rowIdx in 0 until 3) {
+                val row = chipRow()
+                for (k in 0 until 8) {
+                    val i = rowIdx * 8 + k
+                    row.addView(dot(Palette.colors[i], Palette.names[i]), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+                }
+                col.addView(row)
+            }
+
+            // Gemte farver
+            col.addView(sectionTitle("Gemte farver  (hold for at fjerne)"))
+            val saved = chipRow()
+            for (c in prefs.customColors) {
+                val d = dot(c)
+                d.setOnLongClickListener {
+                    prefs.customColors = prefs.customColors - c
+                    showColorPanel()
+                    true
+                }
+                saved.addView(d, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+            }
+            saved.addView(btn(Icons.save(), "Gem egen farve") {
+                val c = prefs.lastCustom or 0xFF000000.toInt()
+                prefs.customColors = (prefs.customColors - c + c).takeLast(10)
+                showColorPanel()
+            })
+            col.addView(saved)
+
+            // Farvehjul
+            col.addView(sectionTitle("Farvehjul"))
+            val wheel = ColorWheelView(this, prefs.lastCustom) { c ->
+                prefs.lastCustom = c
+                setCustomDot(c)
+                pickColor(c, fromWheel = true)
+                mark(c)
+            }
+            col.addView(wheel, LinearLayout.LayoutParams(dp(300), dp(350)))
         }
-        col.addView(picker, LinearLayout.LayoutParams(dp(340), dp(300)))
-        col.addView(previewHolder, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
-        col.addView(hint("Lyse farver blandes svagt, mørke farver dækker mere – som rigtige farveblyanter."))
-        fun use(save: Boolean) {
-            val c = chosen or 0xFF000000.toInt()
-            if (save) prefs.customColors = (prefs.customColors - c + c).takeLast(10)
-            val kindBefore = scaleKind()
-            drawing.color = c
-            prefs.color = c
-            if (scaleKind() != kindBefore) applyScaleHardness()
-            selectTool(ToolId.PENCIL)
-            refreshTip()
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Vælg farve")
-            .setView(ScrollView(this).apply { addView(col) })
-            .setNegativeButton("Annullér", null)
-            .setNeutralButton("Brug") { _, _ -> use(false) }
-            .setPositiveButton("Gem og brug") { _, _ -> use(true) }
-            .show()
     }
 
     // ---------- Favoritter ----------
@@ -1040,6 +1061,7 @@ class MainActivity : BaseExportActivity() {
         val items = listOf(
             RadialItem("Blyant", Icons.pencil()) { selectTool(ToolId.PENCIL) },
             RadialItem("Spids", Icons.tip(TIP_GRAYS[h])) { selectTool(ToolId.PENCIL); showTipPanel() },
+            RadialItem("Farve", Icons.colorDot(drawing.color)) { showColorPanel() },
             RadialItem("Viskelæder", Icons.eraser()) { selectTool(ToolId.ERASER) },
             RadialItem("Udtvær", Icons.smudge()) { selectTool(ToolId.SMUDGE) },
             RadialItem("Æltegummi", Icons.knead()) { selectTool(ToolId.KNEAD) },

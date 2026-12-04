@@ -94,6 +94,20 @@ object Icons {
     )
     fun sort() = path("M3,18h6v-2H3v2zM3,6v2h18V6H3zm0,7h12v-2H3v2z")
 
+    /** Rund farveprik til knapper (0 = grafit). */
+    fun colorDot(color: Int) = Icon { c, p ->
+        p.color = if (color == 0) 0xFF3A3A3A.toInt() else color
+        c.drawCircle(12f, 12f, 9f, p)
+        stroke(p, 1.2f)
+        p.color = 0x66000000
+        c.drawCircle(12f, 12f, 9f, p)
+        if (color == 0) {
+            p.style = Paint.Style.FILL
+            p.color = 0xFF8A8A8A.toInt()
+            c.drawCircle(9.5f, 9.5f, 2.2f, p)
+        }
+    }
+
     fun grid() = Icon { c, p ->
         stroke(p, 1.5f)
         c.drawRect(3f, 3f, 21f, 21f, p)
@@ -351,6 +365,86 @@ class PaperSwatch(context: Context, private val type: Int, private val tone: Int
         border.color = if (selectedState) 0xFF2F6FB0.toInt() else 0xFFBDBDBD.toInt()
         border.strokeWidth = (if (selectedState) 3f else 1f) * d
         c.drawRect(border.strokeWidth / 2, border.strokeWidth / 2, width - border.strokeWidth / 2, height - border.strokeWidth / 2, border)
+    }
+}
+
+/**
+ * Klassisk farvehjul: farvetone rundt om, mætning ud fra midten,
+ * lysstyrke i bjælken nedenunder.
+ */
+class ColorWheelView(context: Context, initial: Int, private val onChange: (Int) -> Unit) : View(context) {
+    private val hsv = FloatArray(3)
+    private val d = resources.displayMetrics.density
+    private val barH get() = 30 * d
+    private val gap get() = 14 * d
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3 * d }
+    private var dragBar = false
+
+    val color get() = Color.HSVToColor(hsv)
+
+    init {
+        Color.colorToHSV(if (initial == 0) 0xFF2F6CC0.toInt() else initial, hsv)
+    }
+
+    fun setColor(c: Int) {
+        Color.colorToHSV(c, hsv)
+        invalidate()
+    }
+
+    private val wheelR get() = minOf(width.toFloat(), height - barH - gap) / 2f
+    private val cx get() = width / 2f
+    private val cy get() = wheelR
+
+    override fun onDraw(c: Canvas) {
+        val r = wheelR
+        val hues = IntArray(7) { Color.HSVToColor(floatArrayOf((it * 60f) % 360f, 1f, 1f)) }
+        val sweep = android.graphics.SweepGradient(cx, cy, hues, null)
+        val radial = android.graphics.RadialGradient(cx, cy, r, Color.WHITE, 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP)
+        paint.shader = android.graphics.ComposeShader(sweep, radial, android.graphics.PorterDuff.Mode.SRC_OVER)
+        c.drawCircle(cx, cy, r, paint)
+        paint.shader = null
+        // mørkere ved lav lysstyrke
+        paint.color = Color.BLACK
+        paint.alpha = ((1f - hsv[2]) * 255).toInt()
+        c.drawCircle(cx, cy, r, paint)
+        paint.alpha = 255
+        // lysstyrkebjælke
+        val top = cy + r + gap
+        val full = Color.HSVToColor(floatArrayOf(hsv[0], hsv[1], 1f))
+        paint.shader = android.graphics.LinearGradient(0f, 0f, width.toFloat(), 0f, Color.BLACK, full, android.graphics.Shader.TileMode.CLAMP)
+        c.drawRoundRect(RectF(0f, top, width.toFloat(), top + barH), 8 * d, 8 * d, paint)
+        paint.shader = null
+        // markører
+        val a = Math.toRadians(hsv[0].toDouble())
+        val mx = cx + (hsv[1] * r * Math.cos(a)).toFloat()
+        val my = cy + (hsv[1] * r * Math.sin(a)).toFloat()
+        ring.color = if (hsv[2] > 0.5f) Color.BLACK else Color.WHITE
+        c.drawCircle(mx, my, 10 * d, ring)
+        val bx = hsv[2] * width
+        ring.color = Color.WHITE
+        c.drawRect(bx - 4 * d, top - 2 * d, bx + 4 * d, top + barH + 2 * d, ring)
+    }
+
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            dragBar = e.y > cy + wheelR + gap / 2
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        if (dragBar) {
+            hsv[2] = (e.x / width).coerceIn(0f, 1f)
+        } else {
+            val dx = e.x - cx
+            val dy = e.y - cy
+            var ang = Math.toDegrees(Math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            if (ang < 0) ang += 360f
+            hsv[0] = ang
+            hsv[1] = (kotlin.math.hypot(dx, dy) / wheelR).coerceIn(0f, 1f)
+            if (hsv[2] < 0.05f) hsv[2] = 1f
+        }
+        invalidate()
+        onChange(color)
+        return true
     }
 }
 

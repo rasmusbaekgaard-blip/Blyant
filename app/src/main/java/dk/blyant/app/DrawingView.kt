@@ -462,12 +462,34 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         onLayersChanged?.invoke()
     }
 
-    fun addLayer(): LayerMeta? {
+    private fun isLightLayer(id: Int) = layerMetas.firstOrNull { it.id == id }?.isLight == true
+    private fun clearColor(id: Int) = if (isLightLayer(id)) Color.TRANSPARENT else Color.WHITE
+
+    /**
+     * Sørg for et højlyslag (øverst) og gør det aktivt. Lyse farver som hvid kan kun ses
+     * på farvet papir, hvis de dækker. Returnerer true, hvis laget blev oprettet nu.
+     */
+    fun ensureLightLayer(): Boolean {
+        val existing = layerMetas.firstOrNull { it.isLight }
+        if (existing != null) {
+            if (activeLayerId != existing.id) setActiveLayer(existing.id)
+            if (!existing.visible) { existing.visible = true; layersChanged() }
+            return false
+        }
+        val l = addLayer(light = true) ?: return false
+        // læg det øverst
+        layerMetas.remove(l)
+        layerMetas.add(l)
+        layersChanged()
+        return true
+    }
+
+    fun addLayer(light: Boolean = false): LayerMeta? {
         if (layerMetas.size >= MAX_LAYERS || pageW == 0) return null
         commitSelection()
         val id = (layerMetas.maxOfOrNull { it.id } ?: 1) + 1
-        val l = LayerMeta(id, "Lag ${layerMetas.size + 1}")
-        val b = blank(pageW, pageH)
+        val l = if (light) LayerMeta(id, "Højlys", tint = 2) else LayerMeta(id, "Lag ${layerMetas.size + 1}")
+        val b = if (light) Bitmap.createBitmap(pageW, pageH, Bitmap.Config.ARGB_8888) else blank(pageW, pageH)
         layers[id] = b
         canvases[id] = Canvas(b)
         bases[id] = b.copy(Bitmap.Config.ARGB_8888, false)
@@ -609,7 +631,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             if (!l.visible) continue
             val b = layers[l.id] ?: continue
             canvas.drawBitmap(b, 0f, 0f, paintFor(l))
-            if (selActive && selLayer == l.id) selSrc?.let { Transforms.place(canvas, it, selRect, selMatrix) }
+            if (selActive && selLayer == l.id) selSrc?.let { Transforms.place(canvas, it, selRect, selMatrix, l.isLight) }
         }
 
         if (gridDivisions > 0) {
@@ -776,7 +798,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val r = Transforms.boundsOf(path, l.width, l.height)
         if (r.width() < 4 || r.height() < 4) return
         selSrc = Transforms.extract(l, path, r)
-        Transforms.eraseArea(c, path)
+        if (isLightLayer(activeLayerId)) Transforms.clearArea(c, path) else Transforms.eraseArea(c, path)
         masks[activeLayerId]?.let { Transforms.clearArea(Canvas(it), path) }
         selPts = pts
         selRect = r
@@ -807,7 +829,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             val a = TransformAction(selLayer, selPts, m, selCopy, false)
             val l = layers[selLayer]
             val c = canvases[selLayer]
-            if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer])
+            if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer], isLightLayer(selLayer))
             actions.add(a)
             redoStack.clear()
             dirty = true
@@ -822,7 +844,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val a = TransformAction(selLayer, selPts, FloatArray(9).also { Matrix().getValues(it) }, false, true)
         val l = layers[selLayer]
         val c = canvases[selLayer]
-        if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer])
+        if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer], isLightLayer(selLayer))
         actions.add(a)
         redoStack.clear()
         dirty = true
@@ -1006,7 +1028,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         )
         current = st
         currentLayer = activeLayerId
-        painter = StrokePainter(brush, st, layer, masks[activeLayerId])
+        painter = StrokePainter(brush, st, layer, masks[activeLayerId], isLightLayer(activeLayerId))
         activePointerId = e.getPointerId(i)
         currentIsPen = pen
         snapped = false
@@ -1040,7 +1062,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val d = toDoc(e.getX(i), e.getY(i))
         if (d[0] < 0 || d[1] < 0 || d[0] >= pageW || d[1] >= pageH) return
         val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone, color, fillGap)
-        Fill.apply(l, c, a, brush)
+        Fill.apply(l, c, a, brush, isLightLayer(activeLayerId))
         actions.add(a)
         redoStack.clear()
         dirty = true
@@ -1382,7 +1404,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         current = ns
         redrawLayer(currentLayer)
         val layer = layers[currentLayer] ?: return
-        painter = StrokePainter(brush, ns, layer, masks[currentLayer]).also { p -> canvases[currentLayer]?.let { p.paintNew(it) } }
+        painter = StrokePainter(brush, ns, layer, masks[currentLayer], isLightLayer(currentLayer)).also { p -> canvases[currentLayer]?.let { p.paintNew(it) } }
         snapped = true
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         invalidate()
@@ -1581,10 +1603,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val c = canvases[id] ?: return
         val m = masks[id]
         when (a) {
-            is StrokeAction -> StrokePainter(brush, a.stroke, l, m).paintNew(c)
-            is ClearAction -> { l.eraseColor(Color.WHITE); m?.eraseColor(0) }
-            is TransformAction -> Transforms.apply(l, c, a, m)
-            is FillAction -> Fill.apply(l, c, a, brush)
+            is StrokeAction -> StrokePainter(brush, a.stroke, l, m, isLightLayer(id)).paintNew(c)
+            is ClearAction -> { l.eraseColor(clearColor(id)); m?.eraseColor(0) }
+            is TransformAction -> Transforms.apply(l, c, a, m, isLightLayer(id))
+            is FillAction -> Fill.apply(l, c, a, brush, isLightLayer(id))
         }
     }
 
@@ -1599,7 +1621,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (last is ClearAction && last.layer == id) return
         actions.add(ClearAction(id))
         redoStack.clear()
-        layers[id]?.eraseColor(Color.WHITE)
+        layers[id]?.eraseColor(clearColor(id))
         masks[id]?.eraseColor(0)
         dirty = true
         invalidate()
@@ -1622,10 +1644,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             val a = actions[i]
             if (layerOf(a) != layer) continue
             when (a) {
-                is StrokeAction -> StrokePainter(brush, a.stroke, bmp, mask).paintNew(c)
-                is ClearAction -> { bmp.eraseColor(Color.WHITE); mask?.eraseColor(0) }
-                is TransformAction -> Transforms.apply(bmp, c, a, mask)
-                is FillAction -> Fill.apply(bmp, c, a, brush)
+                is StrokeAction -> StrokePainter(brush, a.stroke, bmp, mask, isLightLayer(layer)).paintNew(c)
+                is ClearAction -> { bmp.eraseColor(clearColor(layer)); mask?.eraseColor(0) }
+                is TransformAction -> Transforms.apply(bmp, c, a, mask, isLightLayer(layer))
+                is FillAction -> Fill.apply(bmp, c, a, brush, isLightLayer(layer))
             }
         }
     }
@@ -1650,16 +1672,20 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         val start: Int
         if (cpKey != null && cp != null && cpKey > lastClear) {
+            bmp.eraseColor(Color.TRANSPARENT)
             c.drawBitmap(cp, 0f, 0f, null)
             setMask(cpMask)
             start = cpKey
         } else if (lastClear >= 0) {
-            bmp.eraseColor(Color.WHITE)
+            bmp.eraseColor(clearColor(layer))
             setMask(null)
             start = lastClear + 1
         } else {
             val b = bases[layer]
-            if (b != null) c.drawBitmap(b, 0f, 0f, null) else bmp.eraseColor(Color.WHITE)
+            if (b != null) {
+                bmp.eraseColor(Color.TRANSPARENT)
+                c.drawBitmap(b, 0f, 0f, null)
+            } else bmp.eraseColor(clearColor(layer))
             setMask(maskBases[layer])
             start = 0
         }

@@ -79,7 +79,7 @@ object Fill {
         }
     }
 
-    fun apply(layer: Bitmap, c: Canvas, a: FillAction, brush: PencilBrush) {
+    fun apply(layer: Bitmap, c: Canvas, a: FillAction, brush: PencilBrush, light: Boolean = false) {
         val w = layer.width
         val h = layer.height
         val x0 = a.x.toInt()
@@ -89,15 +89,17 @@ object Fill {
         val px = IntArray(n)
         layer.getPixels(px, 0, w, 0, 0, w, h)
         val seedIdx = y0 * w + x0
-        val seed = lum(px[seedIdx])
+        // Højlyslag: områder afgrænses af gennemsigtighed i stedet for lysstyrke
+        fun key(p: Int) = if (light) 255 - ((p ushr 24) and 0xFF) else lum(p)
+        val seed = key(px[seedIdx])
         val tol = 40
-        val light = BooleanArray(n) { kotlin.math.abs(lum(px[it]) - seed) <= tol }
+        val open = BooleanArray(n) { kotlin.math.abs(key(px[it]) - seed) <= tol }
 
         // 1) Gør stregerne midlertidigt tykkere, så små huller lukkes
         var gapU = a.gap.coerceAtLeast(0) * 3
         var distB: IntArray? = null
         if (gapU > 0) {
-            val d = IntArray(n) { if (light[it]) INF else 0 }
+            val d = IntArray(n) { if (open[it]) INF else 0 }
             chamfer(d, w, h)
             // Trykket for tæt på en streg (eller i et smalt felt)? Så mindskes lukningen.
             while (gapU > 0 && d[seedIdx] <= gapU) gapU -= 3
@@ -105,7 +107,7 @@ object Fill {
         }
         val db = distB
         val mask = ByteArray(n)
-        fun pass(i: Int) = mask[i].toInt() == 0 && light[i] && (db == null || gapU <= 0 || db[i] > gapU)
+        fun pass(i: Int) = mask[i].toInt() == 0 && open[i] && (db == null || gapU <= 0 || db[i] > gapU)
 
         // 2) Fyld (scanline)
         var stack = IntArray(4096)
@@ -140,7 +142,7 @@ object Fill {
             val dr = IntArray(n) { if (mask[it].toInt() == 1) 0 else INF }
             chamfer(dr, w, h)
             val reach = gapU + 3
-            for (i in 0 until n) if (mask[i].toInt() == 0 && light[i] && dr[i] <= reach) mask[i] = 1
+            for (i in 0 until n) if (mask[i].toInt() == 0 && open[i] && dr[i] <= reach) mask[i] = 1
         }
 
         // 4) Udvid én pixel ind under stregernes bløde kant, og læg tonen
@@ -156,7 +158,7 @@ object Fill {
         }
         bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(out))
         val base = brush.graphite[a.hardness.coerceIn(0, HARDNESSES.size - 1)]
-        val paint = if (a.color != 0) brush.tinted(base, a.color) else android.graphics.Paint(base)
+        val paint = if (a.color != 0) brush.tinted(base, a.color, multiply = !light) else android.graphics.Paint(base)
         paint.alpha = (12 + a.tone * 200).toInt().coerceIn(0, 255)
         c.drawBitmap(bmp, 0f, 0f, paint)
         bmp.recycle()
@@ -165,6 +167,7 @@ object Fill {
 
 object Transforms {
     private val multiply = Paper.multiplyPaint()
+    private val normal = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
 
     fun pathOf(pts: FloatArray): Path = Path().apply {
         if (pts.size >= 2) moveTo(pts[0], pts[1])
@@ -223,21 +226,21 @@ object Transforms {
         c.restore()
     }
 
-    fun place(c: Canvas, src: Bitmap, r: Rect, m: Matrix) {
+    fun place(c: Canvas, src: Bitmap, r: Rect, m: Matrix, light: Boolean = false) {
         c.save()
         c.concat(m)
-        c.drawBitmap(src, r.left.toFloat(), r.top.toFloat(), multiply)
+        c.drawBitmap(src, r.left.toFloat(), r.top.toFloat(), if (light) normal else multiply)
         c.restore()
     }
 
-    fun apply(layer: Bitmap, c: Canvas, a: TransformAction, mask: Bitmap? = null) {
+    fun apply(layer: Bitmap, c: Canvas, a: TransformAction, mask: Bitmap? = null, light: Boolean = false) {
         val path = pathOf(a.path)
         val r = boundsOf(path, layer.width, layer.height)
         if (r.width() <= 0 || r.height() <= 0) return
         val m = Matrix().apply { setValues(a.matrix) }
         val src = extract(layer, path, r)
-        if (!a.copy) eraseArea(c, path)
-        if (!a.delete) place(c, src, r, m)
+        if (!a.copy) { if (light) clearArea(c, path) else eraseArea(c, path) }
+        if (!a.delete) place(c, src, r, m, light)
         src.recycle()
         if (mask != null) {
             val mc = Canvas(mask)
