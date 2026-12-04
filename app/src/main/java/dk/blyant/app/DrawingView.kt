@@ -58,6 +58,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
     var hardness = 1
     var media = Media.PENCIL
+    /** 0 = grafit, ellers farveblyantens farve. */
+    var color = 0
     var pencilSize = 6f
     var eraserSize = 36f
     var eraserPressure = false
@@ -136,6 +138,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val layers = HashMap<Int, Bitmap>()
     private val canvases = HashMap<Int, Canvas>()
     private val bases = HashMap<Int, Bitmap>()
+    /** Materialekort pr. lag (hvor løst sidder materialet). */
+    private val masks = HashMap<Int, Bitmap>()
+    private val maskBases = HashMap<Int, Bitmap>()
     private val layerPaints = HashMap<Int, Paint>()
     var activeLayerId = LayerMeta.INK
     private var pageW = 0
@@ -303,7 +308,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         activePointerId = MotionEvent.INVALID_POINTER_ID
         layers.values.forEach { it.recycle() }
         bases.values.forEach { it.recycle() }
-        layers.clear(); canvases.clear(); bases.clear(); layerPaints.clear()
+        masks.values.forEach { it.recycle() }
+        maskBases.values.forEach { it.recycle() }
+        layers.clear(); canvases.clear(); bases.clear(); layerPaints.clear(); masks.clear(); maskBases.clear()
         under?.recycle()
         checkpoints.values.forEach { m -> m.values.forEach { it.recycle() } }
         checkpoints.clear()
@@ -321,15 +328,25 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             else { src?.recycle(); blank(pageW, pageH) }
             layers[l.id] = b
             canvases[l.id] = Canvas(b)
+            val m = pb.masks[l.id]
+            masks[l.id] = if (m != null && m.width == pageW && m.height == pageH && m.isMutable) m
+            else { m?.recycle(); MaskIO.blank(pageW, pageH) }
         }
         val pbBases = pb.bases
         if (pbBases != null && pb.actions.isNotEmpty() && layerMetas.all { pbBases.containsKey(it.id) }) {
             bases.putAll(pbBases)
             actions.addAll(pb.actions)
+            for (l in layerMetas) {
+                maskBases[l.id] = pb.maskBases?.get(l.id) ?: MaskIO.blank(pageW, pageH)
+            }
             basesDirty = false
         } else {
             pbBases?.values?.forEach { it.recycle() }
-            for (l in layerMetas) bases[l.id] = layers[l.id]!!.copy(Bitmap.Config.ARGB_8888, false)
+            pb.maskBases?.values?.forEach { it.recycle() }
+            for (l in layerMetas) {
+                bases[l.id] = layers[l.id]!!.copy(Bitmap.Config.ARGB_8888, false)
+                maskBases[l.id] = masks[l.id]!!.copy(Bitmap.Config.ALPHA_8, false)
+            }
             basesDirty = true
         }
         if (layerMetas.none { it.id == activeLayerId }) {
@@ -383,7 +400,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             layerMetas.map { it.copy() },
             u, st,
             if (writeBases) layerMetas.associate { it.id to bases[it.id]!!.copy(Bitmap.Config.ARGB_8888, false) } else null,
-            ArrayList(actions)
+            ArrayList(actions),
+            layerMetas.associate { it.id to masks[it.id]!!.copy(Bitmap.Config.ALPHA_8, false) },
+            if (writeBases) layerMetas.associate { it.id to maskBases[it.id]!!.copy(Bitmap.Config.ALPHA_8, false) } else null
         )
         if (writeBases) basesDirty = false
         return snap
@@ -393,9 +412,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         for (l in layerMetas) {
             val b = bases[l.id] ?: continue
             val nb = b.copy(Bitmap.Config.ARGB_8888, true)
-            replay(l.id, nb, Canvas(nb), 0, k)
+            val mb = (maskBases[l.id] ?: MaskIO.blank(pageW, pageH)).copy(Bitmap.Config.ALPHA_8, true)
+            replay(l.id, nb, Canvas(nb), 0, k, mb)
             b.recycle()
+            maskBases[l.id]?.recycle()
             bases[l.id] = nb
+            maskBases[l.id] = mb
         }
         repeat(k) { actions.removeAt(0) }
         checkpoints.values.forEach { m -> m.values.forEach { it.recycle() } }
@@ -448,6 +470,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         layers[id] = b
         canvases[id] = Canvas(b)
         bases[id] = b.copy(Bitmap.Config.ARGB_8888, false)
+        masks[id] = MaskIO.blank(pageW, pageH)
+        maskBases[id] = MaskIO.blank(pageW, pageH)
         basesDirty = true
         val idx = layerMetas.indexOfFirst { it.id == activeLayerId }
         layerMetas.add(if (idx >= 0) idx + 1 else layerMetas.size, l)
@@ -466,6 +490,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         layers[nid] = b
         canvases[nid] = Canvas(b)
         bases[nid] = b.copy(Bitmap.Config.ARGB_8888, false)
+        masks[nid] = (masks[id] ?: MaskIO.blank(pageW, pageH)).copy(Bitmap.Config.ALPHA_8, true)
+        maskBases[nid] = masks[nid]!!.copy(Bitmap.Config.ALPHA_8, false)
         basesDirty = true
         layerMetas.add(layerMetas.indexOf(src) + 1, l)
         activeLayerId = nid
@@ -482,6 +508,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         layers.remove(id)?.recycle()
         canvases.remove(id)
         bases.remove(id)?.recycle()
+        masks.remove(id)?.recycle()
+        maskBases.remove(id)?.recycle()
         actions.removeAll { layerOf(it) == id }
         redoStack.removeAll { layerOf(it) == id }
         checkpoints.values.forEach { m -> m.values.forEach { it.recycle() } }
@@ -748,6 +776,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (r.width() < 4 || r.height() < 4) return
         selSrc = Transforms.extract(l, path, r)
         Transforms.eraseArea(c, path)
+        masks[activeLayerId]?.let { Transforms.clearArea(Canvas(it), path) }
         selPts = pts
         selRect = r
         selLayer = activeLayerId
@@ -777,7 +806,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             val a = TransformAction(selLayer, selPts, m, selCopy, false)
             val l = layers[selLayer]
             val c = canvases[selLayer]
-            if (l != null && c != null) Transforms.apply(l, c, a)
+            if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer])
             actions.add(a)
             redoStack.clear()
             dirty = true
@@ -792,7 +821,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val a = TransformAction(selLayer, selPts, FloatArray(9).also { Matrix().getValues(it) }, false, true)
         val l = layers[selLayer]
         val c = canvases[selLayer]
-        if (l != null && c != null) Transforms.apply(l, c, a)
+        if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer])
         actions.add(a)
         redoStack.clear()
         dirty = true
@@ -969,13 +998,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             sym, pageW / 2f, pageH / 2f,
             when (toolId) {
                 ToolId.PENCIL -> media
-                ToolId.SMUDGE -> if (smudgeMedia < 0) media else smudgeMedia
+                ToolId.SMUDGE -> if (smudgeMedia < 0) Media.AUTO else smudgeMedia
                 else -> 0
-            }
+            },
+            if (toolId == ToolId.PENCIL) color else 0
         )
         current = st
         currentLayer = activeLayerId
-        painter = StrokePainter(brush, st, layer)
+        painter = StrokePainter(brush, st, layer, masks[activeLayerId])
         activePointerId = e.getPointerId(i)
         currentIsPen = pen
         snapped = false
@@ -1008,7 +1038,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val c = canvases[activeLayerId] ?: return
         val d = toDoc(e.getX(i), e.getY(i))
         if (d[0] < 0 || d[1] < 0 || d[0] >= pageW || d[1] >= pageH) return
-        val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone)
+        val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone, color)
         Fill.apply(l, c, a, brush)
         actions.add(a)
         redoStack.clear()
@@ -1341,7 +1371,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val pts = Shapes.recognize(st) ?: return
         val ns = Stroke(
             st.tool, st.size, st.hardness, st.strength, st.seed, st.tiltStrength, st.tiltStart,
-            st.sym, st.axisX, st.axisY, st.media
+            st.sym, st.axisX, st.axisY, st.media, st.color
         )
         var k = 0
         while (k + 2 < pts.size) {
@@ -1351,7 +1381,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         current = ns
         redrawLayer(currentLayer)
         val layer = layers[currentLayer] ?: return
-        painter = StrokePainter(brush, ns, layer).also { p -> canvases[currentLayer]?.let { p.paintNew(it) } }
+        painter = StrokePainter(brush, ns, layer, masks[currentLayer]).also { p -> canvases[currentLayer]?.let { p.paintNew(it) } }
         snapped = true
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         invalidate()
@@ -1510,7 +1540,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private fun maybeCheckpoint() {
         if (actions.size % 20 != 0) return
         checkpoints[actions.size]?.values?.forEach { it.recycle() }
-        checkpoints[actions.size] = HashMap(layers.mapValues { it.value.copy(Bitmap.Config.ARGB_8888, false) })
+        val cp = HashMap(layers.mapValues { it.value.copy(Bitmap.Config.ARGB_8888, false) })
+        for ((id, m) in masks) cp[-(id + 1)] = m.copy(Bitmap.Config.ALPHA_8, false)
+        checkpoints[actions.size] = cp
         while (checkpoints.size > 3) checkpoints.pollFirstEntry()?.value?.values?.forEach { it.recycle() }
     }
 
@@ -1546,10 +1578,11 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val id = layerOf(a)
         val l = layers[id] ?: return
         val c = canvases[id] ?: return
+        val m = masks[id]
         when (a) {
-            is StrokeAction -> StrokePainter(brush, a.stroke, l).paintNew(c)
-            is ClearAction -> l.eraseColor(Color.WHITE)
-            is TransformAction -> Transforms.apply(l, c, a)
+            is StrokeAction -> StrokePainter(brush, a.stroke, l, m).paintNew(c)
+            is ClearAction -> { l.eraseColor(Color.WHITE); m?.eraseColor(0) }
+            is TransformAction -> Transforms.apply(l, c, a, m)
             is FillAction -> Fill.apply(l, c, a, brush)
         }
     }
@@ -1566,6 +1599,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         actions.add(ClearAction(id))
         redoStack.clear()
         layers[id]?.eraseColor(Color.WHITE)
+        masks[id]?.eraseColor(0)
         dirty = true
         invalidate()
         onHistoryChanged?.invoke()
@@ -1582,14 +1616,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         is FillAction -> a.layer
     }
 
-    private fun replay(layer: Int, bmp: Bitmap, c: Canvas, from: Int, to: Int) {
+    private fun replay(layer: Int, bmp: Bitmap, c: Canvas, from: Int, to: Int, mask: Bitmap?) {
         for (i in from until to) {
             val a = actions[i]
             if (layerOf(a) != layer) continue
             when (a) {
-                is StrokeAction -> StrokePainter(brush, a.stroke, bmp).paintNew(c)
-                is ClearAction -> bmp.eraseColor(Color.WHITE)
-                is TransformAction -> Transforms.apply(bmp, c, a)
+                is StrokeAction -> StrokePainter(brush, a.stroke, bmp, mask).paintNew(c)
+                is ClearAction -> { bmp.eraseColor(Color.WHITE); mask?.eraseColor(0) }
+                is TransformAction -> Transforms.apply(bmp, c, a, mask)
                 is FillAction -> Fill.apply(bmp, c, a, brush)
             }
         }
@@ -1606,19 +1640,29 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         val cpKey = checkpoints.floorKey(n)
         val cp = cpKey?.let { checkpoints[it]?.get(layer) }
+        val cpMask = cpKey?.let { checkpoints[it]?.get(-(layer + 1)) }
+        val mask = masks[layer]
+        val mc = mask?.let { Canvas(it) }
+        fun setMask(src: Bitmap?) {
+            mask?.eraseColor(0)
+            if (src != null) mc?.drawBitmap(src, 0f, 0f, null)
+        }
         val start: Int
         if (cpKey != null && cp != null && cpKey > lastClear) {
             c.drawBitmap(cp, 0f, 0f, null)
+            setMask(cpMask)
             start = cpKey
         } else if (lastClear >= 0) {
             bmp.eraseColor(Color.WHITE)
+            setMask(null)
             start = lastClear + 1
         } else {
             val b = bases[layer]
             if (b != null) c.drawBitmap(b, 0f, 0f, null) else bmp.eraseColor(Color.WHITE)
+            setMask(maskBases[layer])
             start = 0
         }
-        replay(layer, bmp, c, start, n)
+        replay(layer, bmp, c, start, n, mask)
         invalidate()
     }
 }

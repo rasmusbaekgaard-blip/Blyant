@@ -44,6 +44,8 @@ class LayerMeta(
             LayerMeta(INK, "Streg")
         )
 
+        fun maskName(id: Int) = "mask_$id.bin"
+
         fun fileName(id: Int) = when (id) {
             SKETCH -> "sketch.png"
             INK -> "ink.png"
@@ -138,12 +140,16 @@ class PageBitmaps(
     val layers: Map<Int, Bitmap>,
     val under: Bitmap?,
     val bases: Map<Int, Bitmap>? = null,
-    val actions: List<Action> = emptyList()
+    val actions: List<Action> = emptyList(),
+    val masks: Map<Int, Bitmap> = emptyMap(),
+    val maskBases: Map<Int, Bitmap>? = null
 ) {
     fun recycle() {
         layers.values.forEach { it.recycle() }
         under?.recycle()
         bases?.values?.forEach { it.recycle() }
+        masks.values.forEach { it.recycle() }
+        maskBases?.values?.forEach { it.recycle() }
     }
 }
 
@@ -154,12 +160,16 @@ class PageSnapshot(
     val under: Bitmap?,
     val underState: Int,
     val bases: Map<Int, Bitmap>?,
-    val actions: List<Action>
+    val actions: List<Action>,
+    val masks: Map<Int, Bitmap>,
+    val maskBases: Map<Int, Bitmap>?
 ) {
     fun recycle() {
         layers.values.forEach { it.recycle() }
         under?.recycle()
         bases?.values?.forEach { it.recycle() }
+        masks.values.forEach { it.recycle() }
+        maskBases?.values?.forEach { it.recycle() }
     }
 }
 
@@ -248,6 +258,8 @@ class DrawingStore(ctx: Context) {
         val layers = LinkedHashMap<Int, Bitmap>()
         for (l in p.layers) layers[l.id] = decodeMutable(File(pd, LayerMeta.fileName(l.id))) ?: blank(w, h)
         val under = if (p.hasUnder) decodeMutable(File(pd, "under.jpg")) else null
+        val masks = HashMap<Int, Bitmap>()
+        for (l in p.layers) masks[l.id] = readMask(File(pd, LayerMeta.maskName(l.id)), w, h) ?: MaskIO.blank(w, h)
         if (withHistory) {
             val hf = File(pd, "history.bin")
             if (hf.exists()) {
@@ -260,24 +272,37 @@ class DrawingStore(ctx: Context) {
                         if (b == null) { ok = false; break }
                         bases[l.id] = b
                     }
-                    if (ok) return PageBitmaps(layers, under, bases, actions)
+                    if (ok) {
+                        val maskBases = HashMap<Int, Bitmap>()
+                        for (l in p.layers) {
+                            maskBases[l.id] = readMask(File(pd, "base_" + LayerMeta.maskName(l.id)), w, h)
+                                ?: MaskIO.blank(w, h)
+                        }
+                        return PageBitmaps(layers, under, bases, actions, masks, maskBases)
+                    }
                     bases.values.forEach { it.recycle() }
                 } catch (_: Exception) {
                 }
             }
         }
-        return PageBitmaps(layers, under)
+        return PageBitmaps(layers, under, masks = masks)
     }
+
+    private fun readMask(f: File, w: Int, h: Int): Bitmap? =
+        if (!f.exists()) null else try { f.inputStream().use { MaskIO.read(it, w, h) } } catch (e: Exception) { null }
+
+    private fun writeMask(f: File, b: Bitmap) = writeAtomic(f) { MaskIO.write(it, b) }
 
     fun savePage(m: NotebookMeta, index: Int, snap: PageSnapshot) {
         val p = m.pages.getOrNull(index) ?: return
         val pd = pageDir(m.id, p.id)
         for ((id, b) in snap.layers) writePng(File(pd, LayerMeta.fileName(id)), b)
+        for ((id, b) in snap.masks) writeMask(File(pd, LayerMeta.maskName(id)), b)
         // Fjern filer for slettede lag
-        val keep = snap.layerMetas.map { LayerMeta.fileName(it.id) }.toSet()
+        val keep = snap.layerMetas.flatMap { listOf(LayerMeta.fileName(it.id), LayerMeta.maskName(it.id)) }.toSet()
         pd.listFiles()?.forEach { f ->
             val n = f.name.removePrefix("base_")
-            if ((n.startsWith("layer_") || n == "sketch.png" || n == "ink.png") && n !in keep) f.delete()
+            if ((n.startsWith("layer_") || n.startsWith("mask_") || n == "sketch.png" || n == "ink.png") && n !in keep) f.delete()
         }
         when (snap.underState) {
             1 -> snap.under?.let { u ->
@@ -290,6 +315,7 @@ class DrawingStore(ctx: Context) {
             pd.listFiles()?.filter { it.name.startsWith("base_") }?.forEach { it.delete() }
         } else {
             snap.bases?.forEach { (id, b) -> writePng(File(pd, "base_" + LayerMeta.fileName(id)), b) }
+            snap.maskBases?.forEach { (id, b) -> writeMask(File(pd, "base_" + LayerMeta.maskName(id)), b) }
             writeAtomic(File(pd, "history.bin")) { History.write(it, snap.actions) }
         }
         writeMeta(m)
@@ -416,6 +442,7 @@ class Prefs(ctx: Context) {
     }
 
     var hardness by IntPref("hardness", 1)
+    var color by IntPref("color", 0)
     var media by IntPref("media", 0)
     var pencilSize by FloatPref("pencilSize", 6f)
     var eraserSize by FloatPref("eraserSize", 36f)

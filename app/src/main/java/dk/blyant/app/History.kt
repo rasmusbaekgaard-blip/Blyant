@@ -34,7 +34,8 @@ class FillAction(
     val x: Float,
     val y: Float,
     val hardness: Int,
-    val tone: Float
+    val tone: Float,
+    val color: Int = 0
 ) : Action()
 
 object Fill {
@@ -90,7 +91,8 @@ object Fill {
             if (on) out[y * rb + x] = 0xFF.toByte()
         }
         bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(out))
-        val paint = android.graphics.Paint(brush.graphite[a.hardness.coerceIn(0, HARDNESSES.size - 1)])
+        val base = brush.graphite[a.hardness.coerceIn(0, HARDNESSES.size - 1)]
+        val paint = if (a.color != 0) brush.tinted(base, a.color) else android.graphics.Paint(base)
         paint.alpha = (12 + a.tone * 200).toInt().coerceIn(0, 255)
         c.drawBitmap(bmp, 0f, 0f, paint)
         bmp.recycle()
@@ -133,6 +135,30 @@ object Transforms {
         c.restore()
     }
 
+    fun clearArea(c: Canvas, path: Path) {
+        c.save()
+        c.clipPath(path)
+        c.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        c.restore()
+    }
+
+    /** Klip et område ud af et materialekort (ALPHA_8). */
+    fun extractMask(mask: Bitmap, path: Path, r: Rect): Bitmap {
+        val src = Bitmap.createBitmap(r.width().coerceAtLeast(1), r.height().coerceAtLeast(1), Bitmap.Config.ALPHA_8)
+        val c = Canvas(src)
+        c.translate(-r.left.toFloat(), -r.top.toFloat())
+        c.clipPath(path)
+        c.drawBitmap(mask, 0f, 0f, null)
+        return src
+    }
+
+    fun placeMask(c: Canvas, src: Bitmap, r: Rect, m: Matrix) {
+        c.save()
+        c.concat(m)
+        c.drawBitmap(src, r.left.toFloat(), r.top.toFloat(), null)
+        c.restore()
+    }
+
     fun place(c: Canvas, src: Bitmap, r: Rect, m: Matrix) {
         c.save()
         c.concat(m)
@@ -140,19 +166,55 @@ object Transforms {
         c.restore()
     }
 
-    fun apply(layer: Bitmap, c: Canvas, a: TransformAction) {
+    fun apply(layer: Bitmap, c: Canvas, a: TransformAction, mask: Bitmap? = null) {
         val path = pathOf(a.path)
         val r = boundsOf(path, layer.width, layer.height)
         if (r.width() <= 0 || r.height() <= 0) return
+        val m = Matrix().apply { setValues(a.matrix) }
         val src = extract(layer, path, r)
         if (!a.copy) eraseArea(c, path)
-        if (!a.delete) place(c, src, r, Matrix().apply { setValues(a.matrix) })
+        if (!a.delete) place(c, src, r, m)
         src.recycle()
+        if (mask != null) {
+            val mc = Canvas(mask)
+            val ms = extractMask(mask, path, r)
+            if (!a.copy) clearArea(mc, path)
+            if (!a.delete) placeMask(mc, ms, r, m)
+            ms.recycle()
+        }
+    }
+}
+
+/** Materialekort (ALPHA_8) gemmes komprimeret som rå bytes. */
+object MaskIO {
+    fun blank(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8)
+
+    fun write(out: OutputStream, b: Bitmap) {
+        val buf = java.nio.ByteBuffer.allocate(b.rowBytes * b.height)
+        b.copyPixelsToBuffer(buf)
+        val d = DataOutputStream(java.util.zip.DeflaterOutputStream(out))
+        d.writeInt(b.width); d.writeInt(b.height); d.writeInt(b.rowBytes)
+        d.write(buf.array())
+        d.flush()
+        (d as java.io.FilterOutputStream).close()
+    }
+
+    fun read(input: InputStream, w: Int, h: Int): Bitmap? = try {
+        val d = DataInputStream(java.util.zip.InflaterInputStream(input))
+        val bw = d.readInt(); val bh = d.readInt(); val rb = d.readInt()
+        if (bw != w || bh != h) null else {
+            val bytes = ByteArray(rb * bh)
+            d.readFully(bytes)
+            val b = blank(w, h)
+            if (b.rowBytes != rb) null else b.also { it.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes)) }
+        }
+    } catch (e: Exception) {
+        null
     }
 }
 
 object History {
-    private const val VERSION = 2
+    private const val VERSION = 3
 
     fun write(out: OutputStream, actions: List<Action>) {
         val d = DataOutputStream(out.buffered())
@@ -169,6 +231,7 @@ object History {
                     d.writeFloat(s.tiltStrength); d.writeFloat(s.tiltStart)
                     d.writeInt(s.sym); d.writeFloat(s.axisX); d.writeFloat(s.axisY)
                     d.writeInt(s.media)
+                    d.writeInt(s.color)
                     d.writeInt(s.count)
                     for (i in 0 until s.count) {
                         d.writeFloat(s.xs[i]); d.writeFloat(s.ys[i]); d.writeFloat(s.ps[i])
@@ -193,6 +256,7 @@ object History {
                     d.writeInt(a.layer)
                     d.writeFloat(a.x); d.writeFloat(a.y)
                     d.writeInt(a.hardness); d.writeFloat(a.tone)
+                    d.writeInt(a.color)
                 }
             }
         }
@@ -214,7 +278,8 @@ object History {
                         strength = d.readFloat(), seed = d.readLong(),
                         tiltStrength = d.readFloat(), tiltStart = d.readFloat(),
                         sym = d.readInt(), axisX = d.readFloat(), axisY = d.readFloat(),
-                        media = if (version >= 2) d.readInt() else 0
+                        media = if (version >= 2) d.readInt() else 0,
+                        color = if (version >= 3) d.readInt() else 0
                     )
                     val c = d.readInt()
                     repeat(c) {
@@ -230,7 +295,12 @@ object History {
                     val m = FloatArray(9) { d.readFloat() }
                     list.add(TransformAction(layer, path, m, d.readBoolean(), d.readBoolean()))
                 }
-                3 -> list.add(FillAction(d.readInt(), d.readFloat(), d.readFloat(), d.readInt(), d.readFloat()))
+                3 -> list.add(
+                    FillAction(
+                        d.readInt(), d.readFloat(), d.readFloat(), d.readInt(), d.readFloat(),
+                        if (version >= 3) d.readInt() else 0
+                    )
+                )
                 else -> return list
             }
         }

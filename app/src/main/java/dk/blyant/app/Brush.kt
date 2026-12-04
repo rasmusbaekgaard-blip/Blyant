@@ -2,12 +2,15 @@ package dk.blyant.app
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ComposeShader
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import kotlin.math.PI
@@ -30,7 +33,39 @@ object Media {
     const val PENCIL = 0
     const val STICK = 1
     const val CHARCOAL = 2
+    /** Kun for udtværing: brug materialekortet (husker hvad der ligger på papiret). */
+    const val AUTO = 9
     val names = listOf("Blyant", "Grafitstift", "Kul")
+
+    /** Hvor løst materialet sidder (0 = fast, 1 = løst pulver). */
+    fun looseness(media: Int, hardness: Int): Float = when (media) {
+        CHARCOAL -> 1f
+        STICK -> 0.45f
+        else -> floatArrayOf(0.05f, 0.12f, 0.2f, 0.3f, 0.4f)[hardness.coerceIn(0, 4)]
+    }
+}
+
+/** 24 farveblyanter. 0 = grafit (ingen farve). */
+object Palette {
+    val colors = intArrayOf(
+        0xFFF7E04B.toInt(), 0xFFF5C02C.toInt(), 0xFFC99A3E.toInt(), 0xFFF08A24.toInt(),
+        0xFFE2482E.toInt(), 0xFFB8203A.toInt(), 0xFFF2A1B4.toInt(), 0xFFC2307E.toInt(),
+        0xFF6E3D9A.toInt(), 0xFFA99BD6.toInt(), 0xFF2C3F9E.toInt(), 0xFF2F6CC0.toInt(),
+        0xFF6DB3E8.toInt(), 0xFF1FA6A0.toInt(), 0xFF1E8A55.toInt(), 0xFF5FA83A.toInt(),
+        0xFFB5D66A.toInt(), 0xFF6E7A2E.toInt(), 0xFF2F5236.toInt(), 0xFFEFC3A0.toInt(),
+        0xFFA0522D.toInt(), 0xFF6B4A2E.toInt(), 0xFF8E98A3.toInt(), 0xFF232323.toInt()
+    )
+    val names = listOf(
+        "Citrongul", "Solgul", "Okker", "Orange", "Zinnober", "Karmin", "Rosa", "Magenta",
+        "Violet", "Lavendel", "Ultramarin", "Koboltblå", "Himmelblå", "Turkis", "Smaragd", "Græsgrøn",
+        "Lysegrøn", "Oliven", "Mørkegrøn", "Hudfarve", "Br. sienna", "Umbra", "Kold grå", "Sort"
+    )
+
+    fun nameOf(color: Int): String {
+        if (color == 0) return "Grafit"
+        val i = colors.indexOf(color)
+        return if (i >= 0) names[i] else "Farve"
+    }
 }
 
 /** Blyanthårdhed: hårde blyanter er lyse og kornede, bløde er mørke og fyldige. */
@@ -54,6 +89,7 @@ val HARDNESSES = listOf(
 /**
  * Én streg: punkter med tryk, hældning og retning (i sidens koordinater).
  * sym: 0 = ingen, 1 = spejl om lodret akse, 2 = om vandret akse, 3 = begge.
+ * color: 0 = grafit, ellers farveblyant (ARGB).
  */
 class Stroke(
     val tool: Int,
@@ -66,7 +102,8 @@ class Stroke(
     val sym: Int = 0,
     val axisX: Float = 0f,
     val axisY: Float = 0f,
-    val media: Int = 0
+    val media: Int = 0,
+    val color: Int = 0
 ) {
     var xs = FloatArray(128)
         private set
@@ -95,21 +132,19 @@ class Stroke(
     }
 }
 
-/** Fælles malinger: grafit med papirkorn pr. hårdhed, og et hvidt viskelæder. */
+/** Fælles malinger: grafit med papirkorn pr. hårdhed, kul, viskelæder. */
 class PencilBrush {
     val graphite: Array<Paint> = Array(HARDNESSES.size) { i -> makeGraphite(HARDNESSES[i], i) }
     val eraser = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     val knead = Paint(Paint.ANTI_ALIAS_FLAG)
     val dust = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF151515.toInt() }
 
-    /** Kul: groft, mørkt korn. */
     val charcoal: Paint = run {
         val n = 192
         val rnd = Random(99)
         val px = IntArray(n * n)
-        // klumpet korn: grov støj + fin støj
-        val coarse = FloatArray((n / 6 + 2) * (n / 6 + 2)) { rnd.nextFloat() }
         val cw = n / 6 + 2
+        val coarse = FloatArray(cw * cw) { rnd.nextFloat() }
         for (y in 0 until n) for (x in 0 until n) {
             val c = coarse[(y / 6) * cw + (x / 6)]
             val v = 0.55f * c + 0.45f * rnd.nextFloat()
@@ -135,16 +170,26 @@ class PencilBrush {
             shader = BitmapShader(tex, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
         }
     }
+
+    /**
+     * Farvet udgave af en tekstur: kornet bevares, farven udskiftes, og den lægges på
+     * med MULTIPLY — som gennemsigtige farveblyanter (gul over blå bliver grøn).
+     */
+    fun tinted(base: Paint, color: Int) = Paint(base).apply {
+        colorFilter = PorterDuffColorFilter(color or 0xFF000000.toInt(), PorterDuff.Mode.SRC_IN)
+        blendMode = BlendMode.MULTIPLY
+    }
 }
 
 /**
- * Lægger små aftryk langs stregen. Tilfældighed er seedet pr. streg,
- * så fortryd/gendan genskaber stregen helt ens.
+ * Lægger små aftryk langs stregen og opdaterer lagets materialekort (mask).
+ * Tilfældighed er seedet pr. streg, så fortryd/gendan genskaber stregen helt ens.
  */
 class StrokePainter(
     private val brush: PencilBrush,
     private val s: Stroke,
-    private val layer: Bitmap
+    private val layer: Bitmap,
+    mask: Bitmap? = null
 ) {
     private var painted = 0
     private var leftover = 0f
@@ -152,6 +197,19 @@ class StrokePainter(
     private val hardIdx = s.hardness.coerceIn(0, HARDNESSES.size - 1)
     private val hard = HARDNESSES[hardIdx]
 
+    // Materialekort
+    private val maskBmp = mask
+    private val maskCanvas = mask?.let { Canvas(it) }
+    private val maskSet = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
+    private val maskLift = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
+    private val loose = Media.looseness(s.media, s.hardness)
+
+    // Maling til blyant (grafit eller farve)
+    private val basePaint = if (s.media == Media.CHARCOAL) brush.charcoal else brush.graphite[hardIdx]
+    private val drawPaint = if (s.color != 0) brush.tinted(basePaint, s.color) else basePaint
+    private val dustPaint = if (s.color != 0) Paint(brush.dust).apply { color = s.color } else brush.dust
+
+    // Udtværing
     private var bufR = 0
     private var buf: Bitmap? = null
     private var bufCanvas: Canvas? = null
@@ -159,48 +217,31 @@ class StrokePainter(
     private val smudgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shaderMatrix = Matrix()
 
-    private fun tiltAmount(t: Float): Float =
-        if (s.tiltStrength <= 0f) 0f
-        else ((t - s.tiltStart) / 0.5f).coerceIn(0f, 1f) * s.tiltStrength
-
     private val mediaMul = when (s.media) {
         Media.STICK -> 2.2f
         Media.CHARCOAL -> 1.7f
         else -> 1f
     }
 
-    /**
-     * Udtværing pr. materiale:
-     *  - blyant: grafit sidder fast – kort, svag udtværing der mest blødgør kanten
-     *  - grafitstift: midt imellem
-     *  - kul: løst pulver – bred, langt slæbende udtværing der spreder og lysner
-     */
-    private val smudgeRadiusMul = when (s.media) {
-        Media.CHARCOAL -> 1.35f
-        Media.STICK -> 1.1f
-        else -> 0.85f
+    private fun tiltAmount(t: Float): Float =
+        if (s.tiltStrength <= 0f) 0f
+        else ((t - s.tiltStart) / 0.5f).coerceIn(0f, 1f) * s.tiltStrength
+
+    /** Udtværing: hvor løst er materialet her? (0 = blyant, 1 = kul) */
+    private fun smudgeLoose(x: Float, y: Float): Float {
+        if (s.media != Media.AUTO) return Media.looseness(s.media, 1)
+        val m = maskBmp ?: return 0.12f
+        val xi = x.toInt()
+        val yi = y.toInt()
+        if (xi !in 0 until m.width || yi !in 0 until m.height) return 0.12f
+        return (Color.alpha(m.getPixel(xi, yi)) / 255f).coerceAtLeast(0.12f)
     }
-    private val smudgeDeposit = when (s.media) {
-        Media.CHARCOAL -> 1.15f
-        Media.STICK -> 0.85f
-        else -> 0.55f
-    }
-    /** Hvor meget ny farve "fingeren" samler op pr. aftryk: lavt = slæber langt. */
-    private val smudgePickup = when (s.media) {
-        Media.CHARCOAL -> 40
-        Media.STICK -> 80
-        else -> 150
-    }
-    private val smudgeCore = when (s.media) {
-        Media.CHARCOAL -> 0.15f
-        Media.STICK -> 0.35f
-        else -> 0.5f
-    }
+
+    private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
     private fun radius(p: Float): Float = when (s.tool) {
         ToolId.ERASER -> s.size * (0.75f + 0.25f * p)
-        ToolId.SMUDGE -> s.size * smudgeRadiusMul * (0.6f + 0.4f * p)
-        ToolId.KNEAD -> s.size * (0.6f + 0.4f * p)
+        ToolId.SMUDGE, ToolId.KNEAD -> s.size * (0.6f + 0.4f * p)
         else -> s.size * hard.sizeMul * mediaMul * (0.35f + 0.65f * p)
     }
 
@@ -250,36 +291,41 @@ class StrokePainter(
     private fun one(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
         when (s.tool) {
             ToolId.ERASER -> {
-                // strength > 0.5 = trykfølsomt viskelæder
-                brush.eraser.alpha = if (s.strength > 0.5f) (30 + 225 * p).toInt().coerceIn(0, 255) else 255
-                c.drawCircle(x, y, radius(p), brush.eraser)
+                val a = if (s.strength > 0.5f) (30 + 225 * p).toInt().coerceIn(0, 255) else 255
+                brush.eraser.alpha = a
+                val r = radius(p)
+                c.drawCircle(x, y, r, brush.eraser)
+                maskCanvas?.let { maskLift.alpha = a; it.drawCircle(x, y, r, maskLift) }
             }
             ToolId.KNEAD -> knead(c, x, y, p)
             else -> pencil(c, x, y, p, tilt, orient)
         }
     }
 
-    /** Æltegummi: løfter grafitten gradvist (blød hvid kant). */
     private fun knead(c: Canvas, x: Float, y: Float, p: Float) {
         val r = max(radius(p), 1f)
         val white = Color.WHITE
         brush.knead.shader = RadialGradient(
             x, y, r, intArrayOf(white, white, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP
         )
-        brush.knead.alpha = ((6 + 40 * p) * (0.3f + 1.4f * s.strength)).toInt().coerceIn(1, 255)
+        val a = ((6 + 40 * p) * (0.3f + 1.4f * s.strength)).toInt().coerceIn(1, 255)
+        brush.knead.alpha = a
         c.drawCircle(x, y, r, brush.knead)
+        // Æltegummiet tager det løse materiale først
+        maskCanvas?.let { maskLift.alpha = (a * 2).coerceAtMost(255); it.drawCircle(x, y, r * 0.8f, maskLift) }
     }
 
     private fun pencil(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
         val r = radius(p)
         val ta = tiltAmount(tilt)
-        val paint = if (s.media == Media.CHARCOAL) brush.charcoal else brush.graphite[hardIdx]
+        val paint = drawPaint
         var a = hard.alphaMin + (hard.alphaMax - hard.alphaMin) * p
         a *= when (s.media) {
             Media.CHARCOAL -> 1.5f
             Media.STICK -> 0.75f
             else -> 1f
         }
+        if (s.color != 0) a *= 1.6f // farveblyant: lyse farver skal kunne ses
         a *= (1f - 0.55f * ta)
         paint.alpha = a.toInt().coerceIn(0, 255)
         val jit = when (s.media) {
@@ -290,13 +336,12 @@ class StrokePainter(
         val cx = x + (rnd.nextFloat() - 0.5f) * r * jit
         val cy = y + (rnd.nextFloat() - 0.5f) * r * jit
         if (s.media == Media.CHARCOAL && rnd.nextFloat() < 0.35f) {
-            // kulstøv omkring stregen
             repeat(1 + rnd.nextInt(3)) {
-                brush.dust.alpha = (20 + rnd.nextInt(60))
+                dustPaint.alpha = (20 + rnd.nextInt(60))
                 c.drawCircle(
                     x + (rnd.nextFloat() - 0.5f) * r * 3.6f,
                     y + (rnd.nextFloat() - 0.5f) * r * 3.6f,
-                    0.6f + rnd.nextFloat() * 1.2f, brush.dust
+                    0.6f + rnd.nextFloat() * 1.2f, dustPaint
                 )
             }
         }
@@ -309,11 +354,19 @@ class StrokePainter(
             c.drawOval(cx - rx, cy - r, cx + rx, cy + r, paint)
             c.restore()
         }
+        // Husk materialet: det øverste tydelige lag bestemmer, hvordan det tværes ud
+        if (p > 0.2f) maskCanvas?.let {
+            maskSet.alpha = (loose * 255).toInt().coerceIn(0, 255)
+            it.drawCircle(cx, cy, r, maskSet)
+        }
     }
 
     private fun smudge(c: Canvas, x: Float, y: Float, p: Float) {
+        // Blyant sidder fast (kort, svag udtværing); kul er løst pulver (bred, slæber langt)
+        val l = smudgeLoose(x, y)
+        val rMul = lerp(0.85f, 1.35f, l)
         if (buf == null) {
-            bufR = ceil(s.size * smudgeRadiusMul).toInt() + 2
+            bufR = ceil(s.size * 1.35f).toInt() + 2
             val b = Bitmap.createBitmap(bufR * 2, bufR * 2, Bitmap.Config.ARGB_8888)
             buf = b
             bufCanvas = Canvas(b).also {
@@ -323,28 +376,29 @@ class StrokePainter(
             return
         }
         val b = buf!!
-        val r = max(radius(p), 1f)
-        val strength = (s.strength * smudgeDeposit * (0.4f + 0.6f * p)).coerceIn(0f, 1f)
+        val r = max(radius(p) * rMul, 1f).coerceAtMost(bufR.toFloat())
+        val strength = (s.strength * lerp(0.55f, 1.15f, l) * (0.4f + 0.6f * p)).coerceIn(0f, 1f)
         shaderMatrix.setTranslate(x - bufR, y - bufR)
         val bs = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             setLocalMatrix(shaderMatrix)
         }
         val black = 0xFF000000.toInt()
         val mask = RadialGradient(
-            x, y, r, intArrayOf(black, black, 0), floatArrayOf(0f, smudgeCore, 1f), Shader.TileMode.CLAMP
+            x, y, r, intArrayOf(black, black, 0), floatArrayOf(0f, lerp(0.5f, 0.15f, l), 1f), Shader.TileMode.CLAMP
         )
         smudgePaint.shader = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
         smudgePaint.alpha = (strength * 255).toInt()
         c.drawCircle(x, y, r, smudgePaint)
-        pickupPaint.alpha = smudgePickup
+        pickupPaint.alpha = lerp(150f, 40f, l).toInt()
         bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupPaint)
-        if (s.media == Media.CHARCOAL) {
-            // Kulstøv: fingeren mister lidt pigment og efterlader enkelte korn
+        if (l > 0.6f) {
             bufCanvas!!.drawColor(0x0AFFFFFF)
             if (rnd.nextFloat() < 0.25f) {
                 brush.dust.alpha = 15 + rnd.nextInt(35)
-                c.drawCircle(x + (rnd.nextFloat() - 0.5f) * r * 2.4f, y + (rnd.nextFloat() - 0.5f) * r * 2.4f,
-                    0.6f + rnd.nextFloat(), brush.dust)
+                c.drawCircle(
+                    x + (rnd.nextFloat() - 0.5f) * r * 2.4f, y + (rnd.nextFloat() - 0.5f) * r * 2.4f,
+                    0.6f + rnd.nextFloat(), brush.dust
+                )
             }
         }
     }

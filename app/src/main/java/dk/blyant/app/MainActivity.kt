@@ -342,6 +342,7 @@ class MainActivity : BaseExportActivity() {
 
     private fun applyPrefs() {
         drawing.hardness = prefs.hardness
+        drawing.color = prefs.color
         drawing.pencilSize = prefs.pencilSize
         drawing.eraserSize = prefs.eraserSize
         drawing.smudgeSize = prefs.smudgeSize
@@ -399,12 +400,17 @@ class MainActivity : BaseExportActivity() {
 
     private fun refreshTip() {
         val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
-        btnTip.icon = when (drawing.media) {
-            Media.STICK -> Icons.stick()
-            Media.CHARCOAL -> Icons.charcoal()
+        btnTip.icon = when {
+            drawing.color != 0 -> Icons.tip(drawing.color)
+            drawing.media == Media.STICK -> Icons.stick()
+            drawing.media == Media.CHARCOAL -> Icons.charcoal()
             else -> Icons.tip(TIP_GRAYS[h])
         }
-        val nm = if (drawing.media == Media.CHARCOAL) "Kul" else HARDNESSES[h].name
+        val nm = when {
+            drawing.color != 0 -> Palette.nameOf(drawing.color)
+            drawing.media == Media.CHARCOAL -> "Kul"
+            else -> HARDNESSES[h].name
+        }
         btnTip.label = "$nm · ${drawing.pencilSize.roundToInt()}"
     }
 
@@ -453,9 +459,39 @@ class MainActivity : BaseExportActivity() {
                 size = drawing.pencilSize
                 tiltStrength = drawing.tiltStrength
                 media = drawing.media
+                color = drawing.color
                 background = GradientDrawable().apply {
                     cornerRadius = 8 * density; setColor(Color.WHITE); setStroke(dp(1), 0xFFE0E0E0.toInt())
                 }
+            }
+            col.addView(sectionTitle("Farve  (farver blandes som farveblyanter: gul over blå bliver grøn)"))
+            val swatches = ArrayList<ColorDot>()
+            fun pick(c: Int) {
+                drawing.color = c
+                prefs.color = c
+                swatches.forEach { it.selectedState = it.color == c }
+                preview.color = c
+                refreshTip()
+            }
+            val graphiteRow = chipRow()
+            val g = ColorDot(this, 0).apply { selectedState = drawing.color == 0; setOnClickListener { pick(0) } }
+            swatches.add(g)
+            graphiteRow.addView(g, LinearLayout.LayoutParams(dp(40), dp(40)))
+            graphiteRow.addView(TextView(this).apply { text = "  Grafit (sort/grå)"; textSize = 13f })
+            col.addView(graphiteRow)
+            for (rowIdx in 0 until 3) {
+                val row = chipRow()
+                for (k in 0 until 8) {
+                    val c = Palette.colors[rowIdx * 8 + k]
+                    val dot = ColorDot(this, c).apply {
+                        selectedState = drawing.color == c
+                        setOnClickListener { pick(c) }
+                        contentDescription = Palette.names[rowIdx * 8 + k]
+                    }
+                    swatches.add(dot)
+                    row.addView(dot, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+                }
+                col.addView(row)
             }
             col.addView(sectionTitle("Materiale"))
             val mChips = ArrayList<ToolBtn>()
@@ -524,7 +560,7 @@ class MainActivity : BaseExportActivity() {
     private fun showSmudgePanel() {
         showPanel(btnSmudge, "Udtvær") { col ->
             col.addView(sectionTitle("Udtvær som"))
-            val follow = "Som blyanten (${Media.names[drawing.media]})"
+            val follow = "Automatisk"
             val opts = listOf(-1 to follow, Media.PENCIL to "Blyant", Media.STICK to "Grafitstift", Media.CHARCOAL to "Kul")
             val icons = listOf(Icons.smudge(), Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
             val chips = ArrayList<ToolBtn>()
@@ -536,7 +572,7 @@ class MainActivity : BaseExportActivity() {
                 })
             }
             col.addView(chipRow(*chips.toTypedArray()))
-            col.addView(hint("Blyant sidder fast og tværes kun lidt ud. Kul er løst pulver, der spredes bredt og slæbes langt."))
+            col.addView(hint("Automatisk: appen husker, hvad der ligger på papiret. Blyant sidder fast og tværes kun lidt ud; kul er løst pulver, der spredes bredt og slæbes langt. Vælg et materiale for at tvinge opførslen."))
             col.addView(chipRow(*slider("Størrelse", 10f, 150f, drawing.smudgeSize, { "%.0f".format(it) }) {
                 drawing.smudgeSize = it; prefs.smudgeSize = it
             }.toTypedArray()))
@@ -822,8 +858,19 @@ class MainActivity : BaseExportActivity() {
             else -> {
                 val h = (f[1].toIntOrNull() ?: 1).coerceIn(0, HARDNESSES.size - 1)
                 val med = f.getOrNull(4)?.toIntOrNull() ?: 0
-                val ic = when (med) { Media.STICK -> Icons.stick(); Media.CHARCOAL -> Icons.charcoal(); else -> Icons.tip(TIP_GRAYS[h]) }
-                ic to "${if (med == Media.CHARCOAL) "Kul" else HARDNESSES[h].name} · $size"
+                val col = f.getOrNull(5)?.toIntOrNull() ?: 0
+                val ic = when {
+                    col != 0 -> Icons.tip(col)
+                    med == Media.STICK -> Icons.stick()
+                    med == Media.CHARCOAL -> Icons.charcoal()
+                    else -> Icons.tip(TIP_GRAYS[h])
+                }
+                val nm = when {
+                    col != 0 -> Palette.nameOf(col)
+                    med == Media.CHARCOAL -> "Kul"
+                    else -> HARDNESSES[h].name
+                }
+                ic to "$nm · $size"
             }
         }
     }
@@ -835,7 +882,7 @@ class MainActivity : BaseExportActivity() {
             ToolId.SMUDGE -> drawing.smudgeSize
             else -> drawing.pencilSize
         }
-        prefs.setFav(i, "$t;${drawing.hardness};$size;${drawing.tiltStrength};${drawing.media}")
+        prefs.setFav(i, "$t;${drawing.hardness};$size;${drawing.tiltStrength};${drawing.media};${drawing.color}")
         toast("Favorit ${i + 1} gemt")
     }
 
@@ -854,6 +901,7 @@ class MainActivity : BaseExportActivity() {
                 drawing.pencilSize = size; prefs.pencilSize = size
                 f.getOrNull(3)?.toFloatOrNull()?.let { drawing.tiltStrength = it; prefs.tiltStrength = it }
                 f.getOrNull(4)?.toIntOrNull()?.let { drawing.media = it; prefs.media = it }
+                (f.getOrNull(5)?.toIntOrNull() ?: 0).let { drawing.color = it; prefs.color = it }
             }
         }
         selectTool(t)

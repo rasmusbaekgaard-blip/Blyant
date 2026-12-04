@@ -298,6 +298,8 @@ class StrokePreview(context: Context) : View(context) {
         set(v) { field = v; render() }
     var media = 0
         set(v) { field = v; render() }
+    var color = 0
+        set(v) { field = v; render() }
     private var bmp: Bitmap? = null
     private val brush = PencilBrush()
 
@@ -312,7 +314,7 @@ class StrokePreview(context: Context) : View(context) {
             ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp?.recycle(); bmp = it }
         b.eraseColor(Color.WHITE)
         val c = Canvas(b)
-        val st = Stroke(ToolId.PENCIL, size, hardness, 0.5f, 42L, tiltStrength, 0.87f, media = media)
+        val st = Stroke(ToolId.PENCIL, size, hardness, 0.5f, 42L, tiltStrength, 0.87f, media = media, color = color)
         val n = 80
         val pad = size * 2 + 8
         for (i in 0..n) {
@@ -349,6 +351,34 @@ class PaperSwatch(context: Context, private val type: Int, private val tone: Int
         border.color = if (selectedState) 0xFF2F6FB0.toInt() else 0xFFBDBDBD.toInt()
         border.strokeWidth = (if (selectedState) 3f else 1f) * d
         c.drawRect(border.strokeWidth / 2, border.strokeWidth / 2, width - border.strokeWidth / 2, height - border.strokeWidth / 2, border)
+    }
+}
+
+/** Rund farveknap i paletten (0 = grafit). */
+class ColorDot(context: Context, val color: Int) : View(context) {
+    var selectedState = false
+        set(v) { field = v; invalidate() }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+    init {
+        isClickable = true
+    }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val r = width.coerceAtMost(height) / 2f - 4 * d
+        val cx = width / 2f
+        val cy = height / 2f
+        fill.color = if (color == 0) 0xFF3A3A3A.toInt() else color
+        c.drawCircle(cx, cy, r, fill)
+        if (color == 0) {
+            fill.color = 0xFF8A8A8A.toInt()
+            c.drawCircle(cx - r * 0.3f, cy - r * 0.3f, r * 0.25f, fill)
+        }
+        ring.color = if (selectedState) 0xFF2F6FB0.toInt() else 0x55000000
+        ring.strokeWidth = (if (selectedState) 3f else 1f) * d
+        c.drawCircle(cx, cy, if (selectedState) r + 2 * d else r, ring)
     }
 }
 
