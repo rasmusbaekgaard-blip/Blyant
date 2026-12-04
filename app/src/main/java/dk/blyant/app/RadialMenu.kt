@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.PI
@@ -25,6 +27,7 @@ class RadialMenu(
 ) : View(context) {
 
     private val d = resources.displayMetrics.density
+    private val main = Handler(Looper.getMainLooper())
     private val outer = 165f * d
     private val inner = 46f * d
     private var hovered = -1
@@ -95,10 +98,14 @@ class RadialMenu(
             }
             MotionEvent.ACTION_UP -> {
                 val i = indexAt(e.x, e.y)
-                onClose()
-                if (i >= 0) items[i].action()
+                val action = if (i >= 0) items[i].action else null
+                // Menuen må ikke fjernes, mens den selv behandler berøringen – vent til bagefter.
+                main.post {
+                    onClose()
+                    action?.invoke()
+                }
             }
-            MotionEvent.ACTION_CANCEL -> onClose()
+            MotionEvent.ACTION_CANCEL -> main.post { onClose() }
         }
         return true
     }

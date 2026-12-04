@@ -276,7 +276,7 @@ class MainActivity : BaseExportActivity() {
         // Fortryd
         btnUndo = btn(Icons.undo(), "Fortryd") { drawing.undo() }
         btnRedo = btn(Icons.redo(), "Gendan") { drawing.redo() }
-        bar.addView(group(btnUndo, btnRedo))
+        bar.addView(group(btnUndo, btnRedo, btn(Icons.trash(), "Ryd") { confirmClear() }))
 
         // Gem / del / mere
         btnExport = btn(Icons.share(), "Del") { showExportMenu() }
@@ -724,6 +724,7 @@ class MainActivity : BaseExportActivity() {
             RadialItem("Markér", Icons.lasso()) { selectTool(ToolId.LASSO) },
             RadialItem("Fortryd", Icons.undo()) { drawing.undo() },
             RadialItem("Gendan", Icons.redo()) { drawing.redo() },
+            RadialItem("Ryd lag", Icons.trash()) { drawing.clearLayer(); toast("Ryddet – kan fortrydes") },
             RadialItem(if (drawing.activeLayer == DrawingView.SKETCH) "→ Rent" else "→ Skitse", Icons.layers()) { toggleLayer() },
             RadialItem(if (drawing.sketchVisible) "Skjul skitse" else "Vis skitse",
                 if (drawing.sketchVisible) Icons.eyeOff() else Icons.eye()) { toggleSketchVisible() },
@@ -825,6 +826,21 @@ class MainActivity : BaseExportActivity() {
     }
 
     // ---------- Små skift ----------
+
+    private fun confirmClear() {
+        val sketch = drawing.activeLayer == DrawingView.SKETCH
+        PopupMenu(this, btnRedo).apply {
+            menu.add(0, 0, 0, if (sketch) "Ryd skitselaget" else "Ryd det rene lag")
+            menu.add(0, 1, 1, "Ryd begge lag")
+            setOnMenuItemClickListener {
+                if (it.itemId == 0) drawing.clearLayer()
+                else { drawing.clearLayer(DrawingView.SKETCH); drawing.clearLayer(DrawingView.INK) }
+                toast("Ryddet – kan fortrydes")
+                true
+            }
+            show()
+        }
+    }
 
     private fun toggleLayer() {
         drawing.activeLayer = if (drawing.activeLayer == DrawingView.INK) DrawingView.SKETCH else DrawingView.INK
