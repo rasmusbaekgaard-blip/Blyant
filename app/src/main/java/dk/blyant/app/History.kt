@@ -80,6 +80,14 @@ object Fill {
     }
 
     fun apply(layer: Bitmap, c: Canvas, a: FillAction, brush: PencilBrush, light: Boolean = false) {
+        try {
+            applyInner(layer, c, a, brush, light)
+        } catch (e: OutOfMemoryError) {
+            System.gc()
+        }
+    }
+
+    private fun applyInner(layer: Bitmap, c: Canvas, a: FillAction, brush: PencilBrush, light: Boolean) {
         val w = layer.width
         val h = layer.height
         val x0 = a.x.toInt()

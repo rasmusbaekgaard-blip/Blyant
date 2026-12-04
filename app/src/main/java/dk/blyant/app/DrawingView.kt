@@ -153,7 +153,15 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private val actions = ArrayList<Action>()
     private val redoStack = ArrayList<Action>()
-    private val checkpoints = TreeMap<Int, HashMap<Int, Bitmap>>()
+    /** Fortryd-punkter pr. lag: actions-indeks → (lag, materialekort). Kun det berørte lag gemmes. */
+    private val checkpoints = HashMap<Int, TreeMap<Int, Pair<Bitmap, Bitmap?>>>()
+    private val sinceCheckpoint = HashMap<Int, Int>()
+
+    private fun clearCheckpoints() {
+        checkpoints.values.forEach { m -> m.values.forEach { (a, b) -> a.recycle(); b?.recycle() } }
+        checkpoints.clear()
+        sinceCheckpoint.clear()
+    }
     private var basesDirty = false
 
     val canUndo get() = (actions.isNotEmpty() || selActive) && current == null
@@ -178,7 +186,6 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x887E57C2.toInt(); strokeWidth = 1.5f }
     private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x99B04FD0.toInt(); strokeWidth = 2f
-        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
     }
     private val vpPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCE0782A.toInt() }
     private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -313,8 +320,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         maskBases.values.forEach { it.recycle() }
         layers.clear(); canvases.clear(); bases.clear(); layerPaints.clear(); masks.clear(); maskBases.clear()
         under?.recycle()
-        checkpoints.values.forEach { m -> m.values.forEach { it.recycle() } }
-        checkpoints.clear()
+        clearCheckpoints()
         actions.clear()
         redoStack.clear()
 
@@ -421,8 +427,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             maskBases[l.id] = mb
         }
         repeat(k) { actions.removeAt(0) }
-        checkpoints.values.forEach { m -> m.values.forEach { it.recycle() } }
-        checkpoints.clear()
+        clearCheckpoints()
         basesDirty = true
     }
 
@@ -535,8 +540,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         maskBases.remove(id)?.recycle()
         actions.removeAll { layerOf(it) == id }
         redoStack.removeAll { layerOf(it) == id }
-        checkpoints.values.forEach { m -> m.values.forEach { it.recycle() } }
-        checkpoints.clear()
+        clearCheckpoints()
         basesDirty = true
         if (activeLayerId == id) activeLayerId = layerMetas.last().id
         layersChanged()
@@ -645,6 +649,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         if (symmetry and 1 != 0) canvas.drawLine(w / 2, 0f, w / 2, h, axisPaint)
         if (symmetry and 2 != 0) canvas.drawLine(0f, h / 2, w, h / 2, axisPaint)
+        axisPaint.strokeWidth = 2f / sc
         if (perspective > 0) drawPerspective(canvas, w, h, sc)
         ruler.draw(canvas)
 
@@ -700,12 +705,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     private fun drawPerspective(c: Canvas, w: Float, h: Float, sc: Float) {
-        val far = max(w, h) * 3
+        val far = max(w, h) * 1.5f
+        c.save()
+        c.clipRect(0f, 0f, w, h)
         guidePaint.strokeWidth = 1.5f / sc
         val vps = if (perspective == 2) listOf(vp1, vp2) else listOf(vp1)
         for (vp in vps) {
-            for (k in 0 until 36) {
-                val a = Math.toRadians(k * 10.0)
+            for (k in 0 until 24) {
+                val a = Math.toRadians(k * 15.0)
                 c.drawLine(vp.x, vp.y, vp.x + far * cos(a).toFloat(), vp.y + far * sin(a).toFloat(), guidePaint)
             }
         }
@@ -717,6 +724,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         } else {
             c.drawLine(-far, vp1.y, far, vp1.y, axisPaint)
         }
+        c.restore()
         val r = 12f / sc
         for (vp in vps) {
             c.drawCircle(vp.x, vp.y, r * 1.6f, handleFill)
@@ -833,7 +841,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             actions.add(a)
             redoStack.clear()
             dirty = true
-            maybeCheckpoint()
+            maybeCheckpoint(selLayer)
         }
         endSelectionState()
     }
@@ -1066,7 +1074,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         actions.add(a)
         redoStack.clear()
         dirty = true
-        maybeCheckpoint()
+        maybeCheckpoint(activeLayerId)
         onHistoryChanged?.invoke()
         invalidate()
     }
@@ -1538,7 +1546,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         activePointerId = MotionEvent.INVALID_POINTER_ID
         if (tool == ToolId.PENCIL && !hoverButtonHeld) cursorVisible = false
         dirty = true
-        maybeCheckpoint()
+        maybeCheckpoint(currentLayer)
         onHistoryChanged?.invoke()
     }
 
@@ -1560,13 +1568,22 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // Fortryd / gendan / ryd
     // =====================================================================
 
-    private fun maybeCheckpoint() {
-        if (actions.size % 20 != 0) return
-        checkpoints[actions.size]?.values?.forEach { it.recycle() }
-        val cp = HashMap(layers.mapValues { it.value.copy(Bitmap.Config.ARGB_8888, false) })
-        for ((id, m) in masks) cp[-(id + 1)] = m.copy(Bitmap.Config.ALPHA_8, false)
-        checkpoints[actions.size] = cp
-        while (checkpoints.size > 3) checkpoints.pollFirstEntry()?.value?.values?.forEach { it.recycle() }
+    private fun maybeCheckpoint(layerId: Int) {
+        val n = (sinceCheckpoint[layerId] ?: 0) + 1
+        if (n < 25) {
+            sinceCheckpoint[layerId] = n
+            return
+        }
+        sinceCheckpoint[layerId] = 0
+        val l = layers[layerId] ?: return
+        try {
+            val map = checkpoints.getOrPut(layerId) { TreeMap() }
+            map[actions.size]?.let { (a, b) -> a.recycle(); b?.recycle() }
+            map[actions.size] = l.copy(Bitmap.Config.ARGB_8888, false) to masks[layerId]?.copy(Bitmap.Config.ALPHA_8, false)
+            while (map.size > 2) map.pollFirstEntry()?.value?.let { (a, b) -> a.recycle(); b?.recycle() }
+        } catch (e: OutOfMemoryError) {
+            clearCheckpoints()
+        }
     }
 
     fun undo() {
@@ -1578,8 +1595,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (actions.isEmpty()) return
         val a = actions.removeAt(actions.size - 1)
         redoStack.add(a)
-        while (checkpoints.isNotEmpty() && checkpoints.lastKey() > actions.size) {
-            checkpoints.pollLastEntry()?.value?.values?.forEach { it.recycle() }
+        for (m in checkpoints.values) {
+            while (m.isNotEmpty() && m.lastKey() > actions.size) {
+                m.pollLastEntry()?.value?.let { (x, y) -> x.recycle(); y?.recycle() }
+            }
         }
         redrawLayer(layerOf(a))
         dirty = true
@@ -1653,6 +1672,21 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     private fun redrawLayer(layer: Int) {
+        try {
+            redrawLayerInner(layer)
+        } catch (e: OutOfMemoryError) {
+            // Frigør fortryd-punkter og prøv igen én gang
+            clearCheckpoints()
+            System.gc()
+            try {
+                redrawLayerInner(layer)
+            } catch (e2: OutOfMemoryError) {
+                onMessage?.invoke("Ikke nok hukommelse til at fortryde")
+            }
+        }
+    }
+
+    private fun redrawLayerInner(layer: Int) {
         val bmp = layers[layer] ?: return
         val c = canvases[layer] ?: return
         val n = actions.size
@@ -1661,9 +1695,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             val a = actions[i]
             if (a is ClearAction && a.layer == layer) { lastClear = i; break }
         }
-        val cpKey = checkpoints.floorKey(n)
-        val cp = cpKey?.let { checkpoints[it]?.get(layer) }
-        val cpMask = cpKey?.let { checkpoints[it]?.get(-(layer + 1)) }
+        val cpMap = checkpoints[layer]
+        val cpKey = cpMap?.floorKey(n)
+        val cp = cpKey?.let { cpMap[it]?.first }
+        val cpMask = cpKey?.let { cpMap[it]?.second }
         val mask = masks[layer]
         val mc = mask?.let { Canvas(it) }
         fun setMask(src: Bitmap?) {
