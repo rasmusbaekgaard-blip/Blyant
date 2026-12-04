@@ -192,6 +192,8 @@ class MainActivity : BaseExportActivity() {
         drawing.gamma = prefs.gamma
         drawing.minPressure = prefs.minPressure
         drawing.smoothing = prefs.smoothing
+        drawing.tiltStrength = prefs.tiltStrength
+        drawing.tiltStartDeg = prefs.tiltStartDeg
         drawing.sideButtonMode = prefs.sideButton
         drawing.onlyStylus = prefs.onlyStylus
         drawing.debug = prefs.debug
@@ -221,6 +223,9 @@ class MainActivity : BaseExportActivity() {
                 }
                 slider("Størrelse", 2f, 30f, drawing.pencilSize, { "%.0f".format(it) }) {
                     drawing.pencilSize = it; prefs.pencilSize = it
+                }.forEach { optionsRow.addView(it) }
+                slider("Skravering", 0f, 1f, drawing.tiltStrength, ::tiltLabel) {
+                    drawing.tiltStrength = it; prefs.tiltStrength = it
                 }.forEach { optionsRow.addView(it) }
             }
             ToolId.ERASER -> {
@@ -507,6 +512,20 @@ class MainActivity : BaseExportActivity() {
         }))
         col.addView(hint("Udglatter rystede streger. Høj værdi giver blødere, men lidt forsinkede linjer."))
 
+        col.addView(header("Skravering (pennen holdt skråt)"))
+        col.addView(row(slider("Styrke", 0f, 1f, drawing.tiltStrength, ::tiltLabel) {
+            drawing.tiltStrength = it; prefs.tiltStrength = it
+            buildOptions()
+        }))
+        col.addView(hint("Hvor meget stregen bliver bredere og lysere, når pennen hælder. 0 = slået fra."))
+        col.addView(row(slider("Starter ved", 20f, 70f, drawing.tiltStartDeg, { "${it.roundToInt()}°" }) {
+            drawing.tiltStartDeg = it; prefs.tiltStartDeg = it
+        }))
+        col.addView(hint(
+            "Hældningen, hvor skraveringen går i gang. Hold pennen, som du normalt skriver, og se " +
+                "vinklen i Pentest – sæt værdien lidt over den, så tynde linjer forbliver tynde."
+        ))
+
         col.addView(header("Pennens sideknap"))
         val group = RadioGroup(this)
         listOf("Hold inde = viskelæder", "Hold inde = udtvær", "Ingen funktion").forEachIndexed { i, s ->
@@ -567,6 +586,9 @@ class MainActivity : BaseExportActivity() {
             .setPositiveButton("Luk", null)
             .show()
     }
+
+    private fun tiltLabel(v: Float): String =
+        if (v < 0.01f) "Fra" else "${(v * 100).roundToInt()} %"
 
     private fun folderText(): String {
         val f = prefs.autoFolder ?: return "Ingen mappe valgt"

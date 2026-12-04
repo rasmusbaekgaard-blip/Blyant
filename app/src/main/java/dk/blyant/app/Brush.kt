@@ -45,7 +45,11 @@ class Stroke(
     val size: Float,
     val hardness: Int,
     val strength: Float,
-    val seed: Long
+    val seed: Long,
+    /** Skravering: 0 = fra, 1 = fuld effekt. */
+    val tiltStrength: Float = 0.5f,
+    /** Hældning (radianer) hvor skraveringen begynder. */
+    val tiltStart: Float = 0.87f
 ) {
     var xs = FloatArray(128)
         private set
@@ -120,7 +124,9 @@ class StrokePainter(
     private val smudgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shaderMatrix = Matrix()
 
-    private fun tiltAmount(t: Float) = ((t - 0.45f) / 0.7f).coerceIn(0f, 1f)
+    private fun tiltAmount(t: Float): Float =
+        if (s.tiltStrength <= 0f) 0f
+        else ((t - s.tiltStart) / 0.5f).coerceIn(0f, 1f) * s.tiltStrength
 
     private fun radius(p: Float): Float = when (s.tool) {
         ToolId.ERASER -> s.size * (0.75f + 0.25f * p)

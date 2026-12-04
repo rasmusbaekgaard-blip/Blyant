@@ -130,6 +130,8 @@ class Prefs(ctx: Context) {
     var gamma by FloatPref("gamma", 1f)
     var minPressure by FloatPref("minPressure", 0f)
     var smoothing by FloatPref("smoothing", 0.3f)
+    var tiltStrength by FloatPref("tiltStrength", 0.5f)
+    var tiltStartDeg by FloatPref("tiltStartDeg", 50f)
     var sideButton by IntPref("sideButton", 0)
     var onlyStylus by BoolPref("onlyStylus", true)
     var debug by BoolPref("debug", false)

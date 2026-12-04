@@ -41,6 +41,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     var gamma = 1f
     var minPressure = 0f
     var smoothing = 0.3f
+    var tiltStrength = 0.5f
+    var tiltStartDeg = 50f
 
     /** 0 = hold for viskelæder, 1 = hold for udtværing, 2 = ingen. */
     var sideButtonMode = 0
@@ -293,7 +295,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             ToolId.SMUDGE -> smudgeSize
             else -> pencilSize
         }
-        val st = Stroke(toolId, size, hardness, smudgeStrength, Random.nextLong())
+        val st = Stroke(
+            toolId, size, hardness, smudgeStrength, Random.nextLong(),
+            tiltStrength, Math.toRadians(tiltStartDeg.toDouble()).toFloat()
+        )
         current = st
         painter = StrokePainter(brush, st, l)
         activePointerId = e.getPointerId(i)
