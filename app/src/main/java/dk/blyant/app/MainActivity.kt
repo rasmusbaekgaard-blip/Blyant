@@ -362,6 +362,7 @@ class MainActivity : BaseExportActivity() {
         drawing.kneadSize = prefs.kneadSize
         drawing.kneadStrength = prefs.kneadStrength
         drawing.fillTone = prefs.fillTone
+        drawing.fillGap = prefs.fillGap
         drawing.smudgeMedia = prefs.smudgeMedia
         drawing.texture = prefs.texture
         drawing.hoverMenuEnabled = prefs.hoverMenu
@@ -663,6 +664,12 @@ class MainActivity : BaseExportActivity() {
             col.addView(chipRow(*slider("Tone", 0.05f, 1f, drawing.fillTone, { "${(it * 100).roundToInt()} %" }) {
                 drawing.fillTone = it; prefs.fillTone = it
             }.toTypedArray()))
+            col.addView(chipRow(*slider("Luk huller", 0f, 25f, drawing.fillGap.toFloat(), {
+                if (it < 0.5f) "Fra" else "${it.roundToInt()} px"
+            }) {
+                drawing.fillGap = it.roundToInt(); prefs.fillGap = it.roundToInt()
+            }.toTypedArray()))
+            col.addView(hint("Små åbninger i stregerne op til denne bredde lukkes, så tonen ikke løber ud. Løber den stadig ud, så skru op; fylder den ikke helt ud i smalle hjørner, så skru ned."))
         }
     }
 

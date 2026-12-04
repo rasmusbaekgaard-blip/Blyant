@@ -458,6 +458,7 @@ class Prefs(ctx: Context) {
     var smudgeStrength by FloatPref("smudgeStrength", 0.6f)
     var smudgeMedia by IntPref("smudgeMedia", -1)
     var fillTone by FloatPref("fillTone", 0.4f)
+    var fillGap by IntPref("fillGap", 8)
     var gamma by FloatPref("gamma", 1f)
     var minPressure by FloatPref("minPressure", 0f)
     var smoothing by FloatPref("smoothing", 0.3f)

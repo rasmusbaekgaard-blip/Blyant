@@ -35,11 +35,49 @@ class FillAction(
     val y: Float,
     val hardness: Int,
     val tone: Float,
-    val color: Int = 0
+    val color: Int = 0,
+    /** Huller i stregerne op til denne bredde (px) lukkes, så tonen ikke løber ud. */
+    val gap: Int = 0
 ) : Action()
 
 object Fill {
     private fun lum(c: Int) = (((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)) / 10
+
+    private const val INF = Int.MAX_VALUE / 4
+
+    /** Afstandskort (chamfer 3-4): afstand × 3 til nærmeste 0-pixel. */
+    private fun chamfer(d: IntArray, w: Int, h: Int) {
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val i = row + x
+                var v = d[i]
+                if (v == 0) continue
+                if (x > 0) v = minOf(v, d[i - 1] + 3)
+                if (y > 0) {
+                    v = minOf(v, d[i - w] + 3)
+                    if (x > 0) v = minOf(v, d[i - w - 1] + 4)
+                    if (x < w - 1) v = minOf(v, d[i - w + 1] + 4)
+                }
+                d[i] = v
+            }
+        }
+        for (y in h - 1 downTo 0) {
+            val row = y * w
+            for (x in w - 1 downTo 0) {
+                val i = row + x
+                var v = d[i]
+                if (v == 0) continue
+                if (x < w - 1) v = minOf(v, d[i + 1] + 3)
+                if (y < h - 1) {
+                    v = minOf(v, d[i + w] + 3)
+                    if (x < w - 1) v = minOf(v, d[i + w + 1] + 4)
+                    if (x > 0) v = minOf(v, d[i + w - 1] + 4)
+                }
+                d[i] = v
+            }
+        }
+    }
 
     fun apply(layer: Bitmap, c: Canvas, a: FillAction, brush: PencilBrush) {
         val w = layer.width
@@ -47,39 +85,65 @@ object Fill {
         val x0 = a.x.toInt()
         val y0 = a.y.toInt()
         if (x0 !in 0 until w || y0 !in 0 until h) return
-        val px = IntArray(w * h)
+        val n = w * h
+        val px = IntArray(n)
         layer.getPixels(px, 0, w, 0, 0, w, h)
-        val seed = lum(px[y0 * w + x0])
+        val seedIdx = y0 * w + x0
+        val seed = lum(px[seedIdx])
         val tol = 40
-        val mask = ByteArray(w * h)
-        fun match(i: Int) = mask[i].toInt() == 0 && kotlin.math.abs(lum(px[i]) - seed) <= tol
+        val light = BooleanArray(n) { kotlin.math.abs(lum(px[it]) - seed) <= tol }
+
+        // 1) Gør stregerne midlertidigt tykkere, så små huller lukkes
+        var gapU = a.gap.coerceAtLeast(0) * 3
+        var distB: IntArray? = null
+        if (gapU > 0) {
+            val d = IntArray(n) { if (light[it]) INF else 0 }
+            chamfer(d, w, h)
+            // Trykket for tæt på en streg (eller i et smalt felt)? Så mindskes lukningen.
+            while (gapU > 0 && d[seedIdx] <= gapU) gapU -= 3
+            distB = d
+        }
+        val db = distB
+        val mask = ByteArray(n)
+        fun pass(i: Int) = mask[i].toInt() == 0 && light[i] && (db == null || gapU <= 0 || db[i] > gapU)
+
+        // 2) Fyld (scanline)
         var stack = IntArray(4096)
         var sp = 0
         fun push(v: Int) {
             if (sp == stack.size) stack = stack.copyOf(stack.size * 2)
             stack[sp++] = v
         }
-        push(y0 * w + x0)
+        push(seedIdx)
         while (sp > 0) {
             val idx = stack[--sp]
             val y = idx / w
             var lx = idx % w
-            if (!match(y * w + lx)) continue
-            while (lx > 0 && match(y * w + lx - 1)) lx--
+            if (!pass(y * w + lx)) continue
+            while (lx > 0 && pass(y * w + lx - 1)) lx--
             var rx = idx % w
-            while (rx < w - 1 && match(y * w + rx + 1)) rx++
+            while (rx < w - 1 && pass(y * w + rx + 1)) rx++
             for (x in lx..rx) mask[y * w + x] = 1
             for (ny in intArrayOf(y - 1, y + 1)) {
                 if (ny !in 0 until h) continue
                 var inSpan = false
                 for (x in lx..rx) {
-                    val m = match(ny * w + x)
+                    val m = pass(ny * w + x)
                     if (m && !inSpan) push(ny * w + x)
                     inSpan = m
                 }
             }
         }
-        // Udvid én pixel, så tonen når helt ind til stregerne
+
+        // 3) Lad tonen vokse ud igen helt ind til stregerne (men ikke ud gennem hullerne)
+        if (db != null && gapU > 0) {
+            val dr = IntArray(n) { if (mask[it].toInt() == 1) 0 else INF }
+            chamfer(dr, w, h)
+            val reach = gapU + 3
+            for (i in 0 until n) if (mask[i].toInt() == 0 && light[i] && dr[i] <= reach) mask[i] = 1
+        }
+
+        // 4) Udvid én pixel ind under stregernes bløde kant, og læg tonen
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8)
         val rb = bmp.rowBytes
         val out = ByteArray(rb * h)
@@ -214,7 +278,7 @@ object MaskIO {
 }
 
 object History {
-    private const val VERSION = 3
+    private const val VERSION = 4
 
     fun write(out: OutputStream, actions: List<Action>) {
         val d = DataOutputStream(out.buffered())
@@ -257,6 +321,7 @@ object History {
                     d.writeFloat(a.x); d.writeFloat(a.y)
                     d.writeInt(a.hardness); d.writeFloat(a.tone)
                     d.writeInt(a.color)
+                    d.writeInt(a.gap)
                 }
             }
         }
@@ -298,7 +363,8 @@ object History {
                 3 -> list.add(
                     FillAction(
                         d.readInt(), d.readFloat(), d.readFloat(), d.readInt(), d.readFloat(),
-                        if (version >= 3) d.readInt() else 0
+                        if (version >= 3) d.readInt() else 0,
+                        if (version >= 4) d.readInt() else 0
                     )
                 )
                 else -> return list

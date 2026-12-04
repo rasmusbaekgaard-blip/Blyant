@@ -70,6 +70,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     /** Materiale for udtværing: -1 = følg blyantens materiale. */
     var smudgeMedia = -1
     var fillTone = 0.4f
+    var fillGap = 8
     var gamma = 1f
     var minPressure = 0f
     var smoothing = 0.3f
@@ -1038,7 +1039,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val c = canvases[activeLayerId] ?: return
         val d = toDoc(e.getX(i), e.getY(i))
         if (d[0] < 0 || d[1] < 0 || d[0] >= pageW || d[1] >= pageH) return
-        val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone, color)
+        val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone, color, fillGap)
         Fill.apply(l, c, a, brush)
         actions.add(a)
         redoStack.clear()
