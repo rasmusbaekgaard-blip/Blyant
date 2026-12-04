@@ -65,6 +65,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     var kneadStrength = 0.5f
     var smudgeSize = 40f
     var smudgeStrength = 0.6f
+    /** Materiale for udtværing: -1 = følg blyantens materiale. */
+    var smudgeMedia = -1
     var fillTone = 0.4f
     var gamma = 1f
     var minPressure = 0f
@@ -964,7 +966,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val st = Stroke(
             toolId, size, hardness, strength, Random.nextLong(),
             tiltStrength, Math.toRadians(tiltStartDeg.toDouble()).toFloat(),
-            sym, pageW / 2f, pageH / 2f, if (toolId == ToolId.PENCIL) media else 0
+            sym, pageW / 2f, pageH / 2f,
+            when (toolId) {
+                ToolId.PENCIL -> media
+                ToolId.SMUDGE -> if (smudgeMedia < 0) media else smudgeMedia
+                else -> 0
+            }
         )
         current = st
         currentLayer = activeLayerId

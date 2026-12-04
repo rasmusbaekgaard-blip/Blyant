@@ -360,6 +360,7 @@ class MainActivity : BaseExportActivity() {
         drawing.kneadSize = prefs.kneadSize
         drawing.kneadStrength = prefs.kneadStrength
         drawing.fillTone = prefs.fillTone
+        drawing.smudgeMedia = prefs.smudgeMedia
         drawing.texture = prefs.texture
         drawing.hoverMenuEnabled = prefs.hoverMenu
         selectTool(drawing.tool)
@@ -522,6 +523,20 @@ class MainActivity : BaseExportActivity() {
 
     private fun showSmudgePanel() {
         showPanel(btnSmudge, "Udtvær") { col ->
+            col.addView(sectionTitle("Udtvær som"))
+            val follow = "Som blyanten (${Media.names[drawing.media]})"
+            val opts = listOf(-1 to follow, Media.PENCIL to "Blyant", Media.STICK to "Grafitstift", Media.CHARCOAL to "Kul")
+            val icons = listOf(Icons.smudge(), Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
+            val chips = ArrayList<ToolBtn>()
+            opts.forEachIndexed { i, (v, t) ->
+                chips.add(chip(icons[i], t, drawing.smudgeMedia == v) {
+                    drawing.smudgeMedia = v
+                    prefs.smudgeMedia = v
+                    chips.forEachIndexed { k, b -> b.selectedState = k == i }
+                })
+            }
+            col.addView(chipRow(*chips.toTypedArray()))
+            col.addView(hint("Blyant sidder fast og tværes kun lidt ud. Kul er løst pulver, der spredes bredt og slæbes langt."))
             col.addView(chipRow(*slider("Størrelse", 10f, 150f, drawing.smudgeSize, { "%.0f".format(it) }) {
                 drawing.smudgeSize = it; prefs.smudgeSize = it
             }.toTypedArray()))

@@ -169,9 +169,38 @@ class StrokePainter(
         else -> 1f
     }
 
+    /**
+     * Udtværing pr. materiale:
+     *  - blyant: grafit sidder fast – kort, svag udtværing der mest blødgør kanten
+     *  - grafitstift: midt imellem
+     *  - kul: løst pulver – bred, langt slæbende udtværing der spreder og lysner
+     */
+    private val smudgeRadiusMul = when (s.media) {
+        Media.CHARCOAL -> 1.35f
+        Media.STICK -> 1.1f
+        else -> 0.85f
+    }
+    private val smudgeDeposit = when (s.media) {
+        Media.CHARCOAL -> 1.15f
+        Media.STICK -> 0.85f
+        else -> 0.55f
+    }
+    /** Hvor meget ny farve "fingeren" samler op pr. aftryk: lavt = slæber langt. */
+    private val smudgePickup = when (s.media) {
+        Media.CHARCOAL -> 40
+        Media.STICK -> 80
+        else -> 150
+    }
+    private val smudgeCore = when (s.media) {
+        Media.CHARCOAL -> 0.15f
+        Media.STICK -> 0.35f
+        else -> 0.5f
+    }
+
     private fun radius(p: Float): Float = when (s.tool) {
         ToolId.ERASER -> s.size * (0.75f + 0.25f * p)
-        ToolId.SMUDGE, ToolId.KNEAD -> s.size * (0.6f + 0.4f * p)
+        ToolId.SMUDGE -> s.size * smudgeRadiusMul * (0.6f + 0.4f * p)
+        ToolId.KNEAD -> s.size * (0.6f + 0.4f * p)
         else -> s.size * hard.sizeMul * mediaMul * (0.35f + 0.65f * p)
     }
 
@@ -284,7 +313,7 @@ class StrokePainter(
 
     private fun smudge(c: Canvas, x: Float, y: Float, p: Float) {
         if (buf == null) {
-            bufR = ceil(s.size).toInt() + 2
+            bufR = ceil(s.size * smudgeRadiusMul).toInt() + 2
             val b = Bitmap.createBitmap(bufR * 2, bufR * 2, Bitmap.Config.ARGB_8888)
             buf = b
             bufCanvas = Canvas(b).also {
@@ -295,19 +324,28 @@ class StrokePainter(
         }
         val b = buf!!
         val r = max(radius(p), 1f)
-        val strength = (s.strength * (0.4f + 0.6f * p)).coerceIn(0f, 1f)
+        val strength = (s.strength * smudgeDeposit * (0.4f + 0.6f * p)).coerceIn(0f, 1f)
         shaderMatrix.setTranslate(x - bufR, y - bufR)
         val bs = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             setLocalMatrix(shaderMatrix)
         }
         val black = 0xFF000000.toInt()
         val mask = RadialGradient(
-            x, y, r, intArrayOf(black, black, 0), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
+            x, y, r, intArrayOf(black, black, 0), floatArrayOf(0f, smudgeCore, 1f), Shader.TileMode.CLAMP
         )
         smudgePaint.shader = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
         smudgePaint.alpha = (strength * 255).toInt()
         c.drawCircle(x, y, r, smudgePaint)
-        pickupPaint.alpha = 90
+        pickupPaint.alpha = smudgePickup
         bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupPaint)
+        if (s.media == Media.CHARCOAL) {
+            // Kulstøv: fingeren mister lidt pigment og efterlader enkelte korn
+            bufCanvas!!.drawColor(0x0AFFFFFF)
+            if (rnd.nextFloat() < 0.25f) {
+                brush.dust.alpha = 15 + rnd.nextInt(35)
+                c.drawCircle(x + (rnd.nextFloat() - 0.5f) * r * 2.4f, y + (rnd.nextFloat() - 0.5f) * r * 2.4f,
+                    0.6f + rnd.nextFloat(), brush.dust)
+            }
+        }
     }
 }
