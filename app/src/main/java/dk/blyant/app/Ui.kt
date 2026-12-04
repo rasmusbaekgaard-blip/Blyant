@@ -155,6 +155,47 @@ object Icons {
         c.drawCircle(18.5f, 19f, 1f, p); c.drawCircle(6f, 21f, 0.8f, p); c.drawCircle(19f, 15.5f, 0.6f, p)
     }
 
+    fun pipette() = path("M20.71,5.63l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-3.12,3.12 -1.93,-1.91 -1.41,1.41 1.42,1.42L3,16.25V21h4.75l8.92,-8.92 1.42,1.42 1.41,-1.41 -1.92,-1.92 3.12,-3.12c0.4,-0.4 0.4,-1.03 0.01,-1.42zM6.92,19L5,17.08l8.06,-8.06 1.92,1.92L6.92,19z")
+    fun water() = path("M12,2c-5.33,4.55 -8,8.48 -8,11.8c0,4.98 3.8,8.2 8,8.2s8,-3.22 8,-8.2C20,10.48 17.33,6.55 12,2z")
+    fun camera() = path("M12,15.2A3.2,3.2 0 1,0 12,8.8A3.2,3.2 0 1,0 12,15.2zM9,2L7.17,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2h-3.17L15,2H9zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5z")
+    fun play() = path("M8,5v14l11,-7z")
+    fun swap() = path("M6.99,11L3,15l3.99,4v-3H14v-2H6.99v-3zM21,9l-3.99,-4v3H10v2h7.01v3L21,9z")
+
+    /** Fineliner: tynd pen med metalspids. */
+    fun fineliner() = Icon { c, p ->
+        val body = Path().apply { moveTo(9f, 2f); lineTo(15f, 2f); lineTo(15f, 15f); lineTo(9f, 15f); close() }
+        p.color = 0xFF2B2B2B.toInt()
+        c.drawPath(body, p)
+        p.color = 0xFF9E9E9E.toInt()
+        c.drawRect(10f, 15f, 14f, 18f, p)
+        p.color = 0xFF111111.toInt()
+        c.drawRect(11.4f, 18f, 12.6f, 22f, p)
+    }
+
+    /** Blender: blyant med farveløs spids. */
+    fun blender() = Icon { c, p ->
+        val wood = Path().apply { moveTo(5f, 3f); lineTo(19f, 3f); lineTo(14.2f, 15.5f); lineTo(9.8f, 15.5f); close() }
+        val lead = Path().apply { moveTo(9.8f, 15.5f); lineTo(14.2f, 15.5f); lineTo(12f, 21.5f); close() }
+        p.color = 0xFFE7C08A.toInt(); c.drawPath(wood, p)
+        p.color = 0xFFF4F1E8.toInt(); c.drawPath(lead, p)
+        stroke(p, 1.1f)
+        p.color = 0xFF6B5634.toInt(); c.drawPath(wood, p); c.drawPath(lead, p)
+        p.color = 0xFF7FB0E0.toInt(); c.drawLine(2f, 20f, 7f, 15f, p); c.drawLine(17f, 15f, 22f, 20f, p)
+    }
+
+    fun kaleido() = Icon { c, p ->
+        stroke(p, 1.4f)
+        for (k in 0 until 6) {
+            val a = Math.PI * k / 3
+            c.drawLine(12f, 12f, 12f + 10f * Math.cos(a).toFloat(), 12f + 10f * Math.sin(a).toFloat(), p)
+        }
+        p.style = Paint.Style.FILL
+        for (k in 0 until 6) {
+            val a = Math.PI * k / 3 + Math.PI / 6
+            c.drawCircle(12f + 6f * Math.cos(a).toFloat(), 12f + 6f * Math.sin(a).toFloat(), 1.6f, p)
+        }
+    }
+
     fun eye() = path("M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zm0,-8c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z")
 
     fun eyeOff(): Icon {

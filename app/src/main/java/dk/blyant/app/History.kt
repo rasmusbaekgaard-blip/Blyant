@@ -289,7 +289,7 @@ object MaskIO {
 }
 
 object History {
-    private const val VERSION = 4
+    private const val VERSION = 5
 
     fun write(out: OutputStream, actions: List<Action>) {
         val d = DataOutputStream(out.buffered())
@@ -307,6 +307,8 @@ object History {
                     d.writeInt(s.sym); d.writeFloat(s.axisX); d.writeFloat(s.axisY)
                     d.writeInt(s.media)
                     d.writeInt(s.color)
+                    d.writeInt(s.grain)
+                    d.writeBoolean(s.burnish)
                     d.writeInt(s.count)
                     for (i in 0 until s.count) {
                         d.writeFloat(s.xs[i]); d.writeFloat(s.ys[i]); d.writeFloat(s.ps[i])
@@ -355,7 +357,9 @@ object History {
                         tiltStrength = d.readFloat(), tiltStart = d.readFloat(),
                         sym = d.readInt(), axisX = d.readFloat(), axisY = d.readFloat(),
                         media = if (version >= 2) d.readInt() else 0,
-                        color = if (version >= 3) d.readInt() else 0
+                        color = if (version >= 3) d.readInt() else 0,
+                        grain = if (version >= 5) d.readInt() else 1,
+                        burnish = if (version >= 5) d.readBoolean() else false
                     )
                     val c = d.readInt()
                     repeat(c) {

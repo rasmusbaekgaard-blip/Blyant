@@ -69,6 +69,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     var smudgeStrength = 0.6f
     /** Materiale for udtværing: -1 = følg blyantens materiale. */
     var smudgeMedia = -1
+    var blendSize = 30f
+    var blendStrength = 0.6f
+    var waterSize = 40f
+    var waterStrength = 0.6f
+    var burnishEnabled = true
+    /** Hold pennen stille i begyndelsen af en streg = pipette. */
+    var pipetteHold = true
     var fillTone = 0.4f
     var fillGap = 8
     var gamma = 1f
@@ -89,6 +96,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     var onQuickMenu: ((Float, Float) -> Unit)? = null
     var onMessage: ((String) -> Unit)? = null
     var onLayersChanged: (() -> Unit)? = null
+    var onColorPicked: ((Int) -> Unit)? = null
+    /** Dobbelttryk med én finger: skift til forrige værktøj. */
+    var onSwapTool: (() -> Unit)? = null
 
     var underAlpha = 0.5f
         set(value) {
@@ -106,6 +116,21 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     var symmetry = 0
         set(value) { field = value; invalidate() }
+    /** Kalejdoskop: antal dele (0 = fra). */
+    var kaleido = 0
+        set(value) { field = value; invalidate() }
+    /** Papirets tand for denne side (0 glat, 1 normal, 2 groft). */
+    var grain = 1
+        set(value) { field = value; dirty = true }
+
+    /** Løgskræl: forrige side vist svagt under tegningen (flipbog). */
+    private var onion: Bitmap? = null
+    private val onionPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 70 }
+    fun setOnion(b: Bitmap?) {
+        onion?.recycle()
+        onion = b
+        invalidate()
+    }
     var perspective = 0
         set(value) {
             field = value
@@ -363,6 +388,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         underState = 0
         paper = page.paper
         tone = page.tone
+        grain = page.grain
         underAlpha = page.underAlpha
         dirty = false
         locked = false
@@ -631,6 +657,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         Paper.drawBackground(canvas, pageW, pageH, tone, texture)
         under?.let { canvas.drawBitmap(it, 0f, 0f, underPaint) }
         if (paper != Paper.PLAIN) Paper.draw(canvas, pageW, pageH, paper)
+        onion?.let { canvas.drawBitmap(it, null, android.graphics.RectF(0f, 0f, w, h), onionPaint) }
         for (l in layerMetas) {
             if (!l.visible) continue
             val b = layers[l.id] ?: continue
@@ -647,8 +674,16 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 canvas.drawLine(0f, y, w, y, gridPaint)
             }
         }
-        if (symmetry and 1 != 0) canvas.drawLine(w / 2, 0f, w / 2, h, axisPaint)
-        if (symmetry and 2 != 0) canvas.drawLine(0f, h / 2, w, h / 2, axisPaint)
+        if (kaleido > 0) {
+            val far = max(w, h)
+            for (k in 0 until kaleido) {
+                val a = 2 * Math.PI * k / kaleido
+                canvas.drawLine(w / 2, h / 2, w / 2 + far * cos(a).toFloat(), h / 2 + far * sin(a).toFloat(), axisPaint)
+            }
+        } else {
+            if (symmetry and 1 != 0) canvas.drawLine(w / 2, 0f, w / 2, h, axisPaint)
+            if (symmetry and 2 != 0) canvas.drawLine(0f, h / 2, w, h / 2, axisPaint)
+        }
         axisPaint.strokeWidth = 2f / sc
         if (perspective > 0) drawPerspective(canvas, w, h, sc)
         ruler.draw(canvas)
@@ -677,10 +712,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             canvas.drawText(t, pad * 2, pad * 2 + badgeText.textSize - 2, badgeText)
         }
 
-        if (cursorVisible && cursorTool in listOf(ToolId.ERASER, ToolId.SMUDGE, ToolId.KNEAD)) {
+        if (cursorVisible && cursorTool in listOf(ToolId.ERASER, ToolId.SMUDGE, ToolId.KNEAD, ToolId.BLEND, ToolId.WATER)) {
             val r = when (cursorTool) {
                 ToolId.ERASER -> eraserSize
                 ToolId.KNEAD -> kneadSize
+                ToolId.BLEND -> blendSize
+                ToolId.WATER -> waterSize
                 else -> smudgeSize
             } * sc
             canvas.drawCircle(cursorX, cursorY, r, cursorPaint)
@@ -1015,14 +1052,22 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             ToolId.ERASER -> eraserSize
             ToolId.SMUDGE -> smudgeSize
             ToolId.KNEAD -> kneadSize
+            ToolId.BLEND -> blendSize
+            ToolId.WATER -> waterSize
             else -> pencilSize
         }
         val strength = when (toolId) {
             ToolId.ERASER -> if (eraserPressure) 1f else 0f
             ToolId.KNEAD -> kneadStrength
+            ToolId.BLEND -> blendStrength
+            ToolId.WATER -> waterStrength
             else -> smudgeStrength
         }
-        val sym = if (toolId == ToolId.SMUDGE) 0 else symmetry
+        val sym = when {
+            toolId == ToolId.SMUDGE -> 0
+            kaleido > 0 -> 100 + kaleido
+            else -> symmetry
+        }
         val st = Stroke(
             toolId, size, hardness, strength, Random.nextLong(),
             tiltStrength, Math.toRadians(tiltStartDeg.toDouble()).toFloat(),
@@ -1032,7 +1077,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 ToolId.SMUDGE -> if (smudgeMedia < 0) Media.AUTO else smudgeMedia
                 else -> 0
             },
-            if (toolId == ToolId.PENCIL) color else 0
+            if (toolId == ToolId.PENCIL) color else 0,
+            grain,
+            toolId == ToolId.PENCIL && burnishEnabled && color != 0
         )
         current = st
         currentLayer = activeLayerId
@@ -1056,7 +1103,60 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             removeCallbacks(holdRunnable)
             postDelayed(holdRunnable, 600)
         }
+        if (pipetteHold && pen && toolId == ToolId.PENCIL) {
+            pipX = cursorX; pipY = cursorY
+            removeCallbacks(pipetteRunnable)
+            postDelayed(pipetteRunnable, 800)
+        }
         onHistoryChanged?.invoke()
+    }
+
+    // ---------- Pipette ----------
+
+    private var pipX = 0f
+    private var pipY = 0f
+    private val pipetteRunnable = Runnable {
+        val st = current ?: return@Runnable
+        if (!currentIsPen || st.tool != ToolId.PENCIL || snapped) return@Runnable
+        cancelStroke()
+        val d = toDoc(pipX, pipY)
+        val c = sampleColor(d[0], d[1])
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onColorPicked?.invoke(c)
+    }
+
+    /** Farven, som den ses på papiret i punktet (alle synlige lag lagt sammen). */
+    fun sampleColor(x: Float, y: Float): Int {
+        val xi = x.toInt()
+        val yi = y.toInt()
+        if (xi !in 0 until pageW || yi !in 0 until pageH) return 0
+        var r = Color.red(Paper.toneColor(tone)) / 255f
+        var g = Color.green(Paper.toneColor(tone)) / 255f
+        var b = Color.blue(Paper.toneColor(tone)) / 255f
+        under?.let { u ->
+            if (xi < u.width && yi < u.height) {
+                val p = u.getPixel(xi, yi)
+                val a = underAlpha
+                r = r * (1 - a) + Color.red(p) / 255f * a
+                g = g * (1 - a) + Color.green(p) / 255f * a
+                b = b * (1 - a) + Color.blue(p) / 255f * a
+            }
+        }
+        for (l in layerMetas) {
+            if (!l.visible) continue
+            val p = layers[l.id]?.getPixel(xi, yi) ?: continue
+            val pr = Color.red(p) / 255f
+            val pg = Color.green(p) / 255f
+            val pb = Color.blue(p) / 255f
+            if (l.isLight) {
+                val a = Color.alpha(p) / 255f * l.opacity
+                r = r * (1 - a) + pr * a; g = g * (1 - a) + pg * a; b = b * (1 - a) + pb * a
+            } else {
+                val a = l.opacity
+                r *= (1 - a) + pr * a; g *= (1 - a) + pg * a; b *= (1 - a) + pb * a
+            }
+        }
+        return Color.rgb((r * 255).toInt().coerceIn(0, 255), (g * 255).toInt().coerceIn(0, 255), (b * 255).toInt().coerceIn(0, 255))
     }
 
     private fun canSnapShape(st: Stroke) =
@@ -1154,6 +1254,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         when (t) {
             ToolId.LASSO -> lassoDown(e, i)
             ToolId.FILL -> fillAt(e, i)
+            ToolId.PIPETTE -> {
+                val d = toDoc(e.getX(i), e.getY(i))
+                onColorPicked?.invoke(sampleColor(d[0], d[1]))
+            }
             else -> startStroke(e, i, t, pen, true)
         }
     }
@@ -1238,6 +1342,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                             for (h in 0 until e.historySize) addPoint(e, idx, h)
                             addPoint(e, idx, -1)
                             paintCurrent()
+                            if (hypot(x - pipX, y - pipY) > 6f * density) removeCallbacks(pipetteRunnable)
                             if (hypot(x - holdX, y - holdY) > 10f * density) {
                                 holdX = x; holdY = y
                                 removeCallbacks(holdRunnable)
@@ -1516,10 +1621,19 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         lastCx = cx; lastCy = cy
     }
 
+    private var lastOneFingerTap = 0L
+
     private fun endGesture(tapAllowed: Boolean) {
         removeCallbacks(longPressRunnable)
-        if (tapAllowed && !suppressGesture && SystemClock.uptimeMillis() - gestureStart < 300 && gestureMoved < 40f) {
+        val now = SystemClock.uptimeMillis()
+        if (tapAllowed && !suppressGesture && now - gestureStart < 300 && gestureMoved < 40f) {
             when (gestureMaxPointers) {
+                1 -> {
+                    if (now - lastOneFingerTap < 350) {
+                        lastOneFingerTap = 0
+                        onSwapTool?.invoke()
+                    } else lastOneFingerTap = now
+                }
                 2 -> undo()
                 3 -> redo()
             }
@@ -1536,6 +1650,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun finishStroke() {
         removeCallbacks(holdRunnable)
+        removeCallbacks(pipetteRunnable)
         current?.let { if (it.count > 0) actions.add(StrokeAction(it, currentLayer)) }
         redoStack.clear()
         current = null
@@ -1552,6 +1667,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun cancelStroke() {
         removeCallbacks(holdRunnable)
+        removeCallbacks(pipetteRunnable)
         val l = currentLayer
         current = null
         painter = null

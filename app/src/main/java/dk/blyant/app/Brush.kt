@@ -26,6 +26,9 @@ object ToolId {
     const val LASSO = 3
     const val KNEAD = 4
     const val FILL = 5
+    const val PIPETTE = 6
+    const val BLEND = 7
+    const val WATER = 8
 }
 
 /** Materialer for blyant-værktøjet. */
@@ -33,13 +36,17 @@ object Media {
     const val PENCIL = 0
     const val STICK = 1
     const val CHARCOAL = 2
+    const val FINELINER = 3
     /** Kun for udtværing: brug materialekortet (husker hvad der ligger på papiret). */
     const val AUTO = 9
-    val names = listOf("Blyant", "Grafitstift", "Kul")
+    val names = listOf("Blyant", "Grafitstift", "Kul", "Fineliner")
+    /** Blæk: gemmes som næsten 0 i materialekortet (tværes ikke ud). */
+    const val INK_MARK = 2
 
     /** Hvor løst materialet sidder (0 = fast, 1 = løst pulver). */
     fun looseness(media: Int, hardness: Int): Float = when (media) {
         CHARCOAL -> if (hardness == 0) 1f else 0.8f // pilekul er løsest
+        FINELINER -> INK_MARK / 255f
         STICK -> 0.45f
         else -> floatArrayOf(0.05f, 0.12f, 0.2f, 0.3f, 0.4f)[hardness.coerceIn(0, 4)]
     }
@@ -119,7 +126,11 @@ class Stroke(
     val axisX: Float = 0f,
     val axisY: Float = 0f,
     val media: Int = 0,
-    val color: Int = 0
+    val color: Int = 0,
+    /** Papirets tand: 0 glat, 1 normal, 2 groft. */
+    val grain: Int = 1,
+    /** Polering: hårdt tryk med farve lukker papirkornet. */
+    val burnish: Boolean = false
 ) {
     var xs = FloatArray(128)
         private set
@@ -150,12 +161,31 @@ class Stroke(
 
 /** Fælles malinger: grafit med papirkorn pr. hårdhed, kul, viskelæder. */
 class PencilBrush {
-    val graphite: Array<Paint> = Array(HARDNESSES.size) { i -> makeGraphite(HARDNESSES[i], i) }
+    private val graphiteTex: Array<Bitmap> = Array(HARDNESSES.size) { i -> makeGraphiteTex(HARDNESSES[i], i) }
+    val graphite: Array<Paint> = Array(HARDNESSES.size) { i -> texPaint(graphiteTex[i], 1f) }
+    private val grainPaints = HashMap<String, Paint>()
+    val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF141414.toInt() }
+
+    private fun texPaint(tex: Bitmap, scale: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = BitmapShader(tex, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply {
+            if (scale != 1f) setLocalMatrix(Matrix().apply { setScale(scale, scale) })
+        }
+    }
+
+    /** Tekstur skaleret efter papirets tand (glat = fint korn, groft = stort korn). */
+    fun paperPaint(media: Int, hardIdx: Int, grain: Int): Paint {
+        val scale = when (grain) { 0 -> 0.55f; 2 -> 1.9f; else -> 1f }
+        if (scale == 1f) return if (media == Media.CHARCOAL) charcoal else graphite[hardIdx]
+        val key = "$media/$hardIdx/$grain"
+        return grainPaints.getOrPut(key) {
+            texPaint(if (media == Media.CHARCOAL) charcoalTex else graphiteTex[hardIdx], scale)
+        }
+    }
     val eraser = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     val knead = Paint(Paint.ANTI_ALIAS_FLAG)
     val dust = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF151515.toInt() }
 
-    val charcoal: Paint = run {
+    private val charcoalTex: Bitmap = run {
         val n = 192
         val rnd = Random(99)
         val px = IntArray(n * n)
@@ -167,12 +197,11 @@ class PencilBrush {
             val a = if (v < 0.28f) (v * 120).toInt() else (130 + v * 125).toInt()
             px[y * n + x] = (a.coerceIn(0, 255) shl 24) or 0x111111
         }
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BitmapShader(Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        }
+        Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
     }
+    val charcoal: Paint = texPaint(charcoalTex, 1f)
 
-    private fun makeGraphite(h: Hardness, i: Int): Paint {
+    private fun makeGraphiteTex(h: Hardness, i: Int): Bitmap {
         val n = 128
         val rnd = Random(7 + i)
         val px = IntArray(n * n) {
@@ -181,10 +210,7 @@ class PencilBrush {
             else (150 + (v - h.gap) / (1f - h.gap) * 105).toInt()
             (a.coerceIn(0, 255) shl 24) or h.color
         }
-        val tex = Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
-        return Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = BitmapShader(tex, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        }
+        return Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
     }
 
     /**
@@ -232,10 +258,18 @@ class StrokePainter(
     private val loose = Media.looseness(s.media, s.hardness)
 
     // Maling til blyant (grafit eller farve)
-    private val basePaint = if (s.media == Media.CHARCOAL) brush.charcoal else brush.graphite[hardIdx]
+    private val basePaint = if (s.media == Media.FINELINER) brush.ink else brush.paperPaint(s.media, hardIdx, s.grain)
     private val drawPaint = when {
+        s.media == Media.FINELINER -> Paint(brush.ink).apply {
+            if (s.color != 0) { color = s.color or 0xFF000000.toInt(); if (!light) blendMode = BlendMode.MULTIPLY }
+        }
         s.color != 0 -> brush.tinted(basePaint, s.color, multiply = !light)
         else -> basePaint
+    }
+    /** Polering: ensfarvet (uden korn) så hullerne i papiret lukkes. */
+    private val burnishPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (s.color != 0) s.color or 0xFF000000.toInt() else Color.BLACK
+        if (!light) blendMode = BlendMode.MULTIPLY
     }
     private val lift = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
     private val dustPaint = if (s.color != 0) Paint(brush.dust).apply { color = s.color } else brush.dust
@@ -268,22 +302,31 @@ class StrokePainter(
         val xi = x.toInt()
         val yi = y.toInt()
         if (xi !in 0 until m.width || yi !in 0 until m.height) return 0.12f
-        return (Color.alpha(m.getPixel(xi, yi)) / 255f).coerceAtLeast(0.12f)
+        val raw = Color.alpha(m.getPixel(xi, yi))
+        if (raw in 1..4) return -1f // blæk
+        return (raw / 255f).coerceAtLeast(0.12f)
     }
 
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
     private fun radius(p: Float): Float = when (s.tool) {
         ToolId.ERASER -> s.size * (0.75f + 0.25f * p)
-        ToolId.SMUDGE, ToolId.KNEAD -> s.size * (0.6f + 0.4f * p)
-        else -> s.size * hard.sizeMul * mediaMul * (0.35f + 0.65f * p)
+        ToolId.SMUDGE, ToolId.KNEAD, ToolId.BLEND -> s.size * (0.6f + 0.4f * p)
+        ToolId.WATER -> s.size * (0.7f + 0.3f * p)
+        else -> if (s.media == Media.FINELINER) s.size * 0.5f * (0.85f + 0.15f * p)
+        else s.size * hard.sizeMul * mediaMul * (0.35f + 0.65f * p)
     }
 
     private fun spacing(p: Float): Float {
         val f = when (s.tool) {
             ToolId.ERASER, ToolId.KNEAD -> 0.25f
             ToolId.SMUDGE -> 0.15f
-            else -> if (s.media == Media.STICK) 0.2f else 0.3f
+            ToolId.BLEND, ToolId.WATER -> 0.3f
+            else -> when (s.media) {
+                Media.STICK -> 0.2f
+                Media.FINELINER -> 0.12f
+                else -> 0.3f
+            }
         }
         return max(0.5f, radius(p) * f)
     }
@@ -316,6 +359,21 @@ class StrokePainter(
             smudge(c, x, y, p)
             return
         }
+        if (s.sym >= 100) {
+            // Kalejdoskop: n drejede kopier + spejlinger omkring midten
+            val n = (s.sym - 100).coerceIn(2, 24)
+            val dx = x - s.axisX
+            val dy = y - s.axisY
+            for (k in 0 until n) {
+                val a = (2 * PI * k / n).toFloat()
+                val ca = kotlin.math.cos(a)
+                val sa = kotlin.math.sin(a)
+                one(c, s.axisX + dx * ca - dy * sa, s.axisY + dx * sa + dy * ca, p, tilt, orient + a)
+                // spejlet (om x-aksen) og drejet
+                one(c, s.axisX + dx * ca + dy * sa, s.axisY + dx * sa - dy * ca, p, tilt, -orient + a)
+            }
+            return
+        }
         one(c, x, y, p, tilt, orient)
         if (s.sym and 1 != 0) one(c, 2 * s.axisX - x, y, p, tilt, -orient)
         if (s.sym and 2 != 0) one(c, x, 2 * s.axisY - y, p, tilt, (PI - orient).toFloat())
@@ -338,8 +396,58 @@ class StrokePainter(
                 maskCanvas?.let { maskLift.alpha = a; it.drawCircle(x, y, r, maskLift) }
             }
             ToolId.KNEAD -> knead(c, x, y, p)
+            ToolId.BLEND -> blur(c, x, y, p, water = false)
+            ToolId.WATER -> blur(c, x, y, p, water = true)
             else -> pencil(c, x, y, p, tilt, orient)
         }
+    }
+
+    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val blurDark = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.DARKEN }
+
+    /**
+     * Blender (farveløs blyant): smelter farverne sammen og fylder papirets korn.
+     * Vandpensel (akvarel): opløser stregerne til bløde, flydende felter.
+     */
+    private fun blur(c: Canvas, x: Float, y: Float, p: Float, water: Boolean) {
+        val r = max(radius(p), 2f)
+        val left = (x - r * 1.3f).toInt().coerceAtLeast(0)
+        val top = (y - r * 1.3f).toInt().coerceAtLeast(0)
+        val right = (x + r * 1.3f).toInt().coerceAtMost(layer.width)
+        val bottom = (y + r * 1.3f).toInt().coerceAtMost(layer.height)
+        val w = right - left
+        val h = bottom - top
+        if (w < 4 || h < 4) return
+        val f = if (water) 7 else 4
+        val sw = (w / f).coerceAtLeast(1)
+        val sh = (h / f).coerceAtLeast(1)
+        val region = Bitmap.createBitmap(layer, left, top, w, h)
+        val small = Bitmap.createScaledBitmap(region, sw, sh, true)
+        region.recycle()
+        val m = Matrix().apply {
+            setScale(w / sw.toFloat(), h / sh.toFloat())
+            postTranslate(left.toFloat(), top.toFloat())
+        }
+        val bs = BitmapShader(small, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(m) }
+        val black = 0xFF000000.toInt()
+        val mask = RadialGradient(x, y, r, intArrayOf(black, black, 0), floatArrayOf(0f, if (water) 0.55f else 0.35f, 1f), Shader.TileMode.CLAMP)
+        val sh2 = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
+        val st = s.strength.coerceIn(0.05f, 1f)
+        if (water) {
+            blurPaint.shader = sh2
+            blurPaint.alpha = (st * (0.45f + 0.5f * p) * 255).toInt().coerceIn(0, 255)
+            c.drawCircle(x, y, r, blurPaint)
+        } else {
+            if (!light) {
+                blurDark.shader = sh2
+                blurDark.alpha = (st * (0.3f + 0.6f * p) * 255).toInt().coerceIn(0, 255)
+                c.drawCircle(x, y, r, blurDark)
+            }
+            blurPaint.shader = sh2
+            blurPaint.alpha = (st * (0.2f + 0.3f * p) * 255).toInt().coerceIn(0, 255)
+            c.drawCircle(x, y, r, blurPaint)
+        }
+        small.recycle()
     }
 
     private fun knead(c: Canvas, x: Float, y: Float, p: Float) {
@@ -367,6 +475,13 @@ class StrokePainter(
     }
 
     private fun pencil(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
+        if (s.media == Media.FINELINER) {
+            val rr = radius(p)
+            drawPaint.alpha = 255
+            c.drawCircle(x, y, rr, drawPaint)
+            maskCanvas?.let { maskSet.alpha = Media.INK_MARK; it.drawCircle(x, y, rr, maskSet) }
+            return
+        }
         val r = radius(p)
         val ta = tiltAmount(tilt)
         val paint = drawPaint
@@ -405,6 +520,10 @@ class StrokePainter(
             c.drawOval(cx - rx, cy - r, cx + rx, cy + r, paint)
             c.restore()
         }
+        if (s.burnish && s.color != 0 && p > 0.8f) {
+            burnishPaint.alpha = ((p - 0.8f) * 5f * 110).toInt().coerceIn(0, 255)
+            c.drawCircle(cx, cy, r * 0.9f, burnishPaint)
+        }
         // Husk materialet: det øverste tydelige lag bestemmer, hvordan det tværes ud
         if (p > 0.2f) maskCanvas?.let {
             maskSet.alpha = (loose * 255).toInt().coerceIn(0, 255)
@@ -414,7 +533,9 @@ class StrokePainter(
 
     private fun smudge(c: Canvas, x: Float, y: Float, p: Float) {
         // Blyant sidder fast (kort, svag udtværing); kul er løst pulver (bred, slæber langt)
-        val l = smudgeLoose(x, y)
+        val lr = smudgeLoose(x, y)
+        val ink = lr < 0f
+        val l = if (ink) 0.12f else lr
         val rMul = lerp(0.85f, 1.35f, l)
         if (buf == null) {
             bufR = ceil(s.size * 1.35f).toInt() + 2
@@ -428,7 +549,7 @@ class StrokePainter(
         }
         val b = buf!!
         val r = max(radius(p) * rMul, 1f).coerceAtMost(bufR.toFloat())
-        val strength = (s.strength * lerp(0.55f, 1.15f, l) * (0.4f + 0.6f * p)).coerceIn(0f, 1f)
+        val strength = (s.strength * lerp(0.55f, 1.15f, l) * (0.4f + 0.6f * p) * (if (ink) 0.08f else 1f)).coerceIn(0f, 1f)
         shaderMatrix.setTranslate(x - bufR, y - bufR)
         val bs = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
             setLocalMatrix(shaderMatrix)

@@ -48,6 +48,8 @@ class MainActivity : BaseExportActivity() {
         const val REQ_PDF = 4722
         const val REQ_PAGES = 4723
         const val REQ_REF = 4724
+        const val REQ_CAM_UNDER = 4725
+        const val REQ_CAM_REF = 4726
 
         /** Grafittens farve i ikonerne pr. hårdhed (2H lys … 6B næsten sort). */
         val TIP_GRAYS = intArrayOf(
@@ -74,6 +76,9 @@ class MainActivity : BaseExportActivity() {
     private lateinit var btnKnead: ToolBtn
     private lateinit var btnColor: ToolBtn
     private lateinit var btnFill: ToolBtn
+    private lateinit var btnBlend: ToolBtn
+    private lateinit var btnWater: ToolBtn
+    private lateinit var btnPipette: ToolBtn
     private lateinit var btnLayer: ToolBtn
     private lateinit var btnSketch: ToolBtn
     private lateinit var btnHelpers: ToolBtn
@@ -262,6 +267,16 @@ class MainActivity : BaseExportActivity() {
         btnKnead = btn(Icons.knead(), "Æltegummi") {
             if (drawing.tool == ToolId.KNEAD) showKneadPanel() else selectTool(ToolId.KNEAD)
         }
+        btnBlend = btn(Icons.blender(), "Blender") {
+            if (drawing.tool == ToolId.BLEND) showBlendPanel() else selectTool(ToolId.BLEND)
+        }
+        btnWater = btn(Icons.water(), "Vandpensel") {
+            if (drawing.tool == ToolId.WATER) showWaterPanel() else selectTool(ToolId.WATER)
+        }
+        btnPipette = btn(Icons.pipette(), "Pipette") {
+            selectTool(ToolId.PIPETTE)
+            toast("Tryk på tegningen for at hente farven")
+        }
         btnFill = btn(Icons.fill(), "Tone") {
             if (drawing.tool == ToolId.FILL) showFillPanel() else {
                 selectTool(ToolId.FILL)
@@ -272,7 +287,7 @@ class MainActivity : BaseExportActivity() {
             selectTool(ToolId.LASSO)
             if (!drawing.hasSelection) toast("Tegn en ring om det, du vil flytte")
         }
-        bar.addView(group(btnPencil, btnTip, btnColor, btnEraser, btnKnead, btnSmudge, btnFill, btnLasso))
+        bar.addView(group(btnPencil, btnTip, btnColor, btnEraser, btnKnead, btnSmudge, btnBlend, btnWater, btnFill, btnPipette, btnLasso))
 
         // Lag
         btnLayer = btn(Icons.layers(), "Lag: Rent") { toggleLayer() }
@@ -310,6 +325,14 @@ class MainActivity : BaseExportActivity() {
             updateButtons()
         }
         drawing.onMessage = { toast(it) }
+        drawing.onColorPicked = picked@{ c ->
+            if (c == 0) return@picked
+            prefs.lastCustom = c
+            pickColor(c)
+            if (drawing.tool == ToolId.PIPETTE) selectTool(ToolId.PENCIL)
+            toast("Farve hentet")
+        }
+        drawing.onSwapTool = { swapTool() }
         drawing.onLayersChanged = { updateButtons() }
         drawing.onQuickMenu = { x, y -> if (quickMenu != null) closeQuickMenu() else showQuickMenu(x, y) }
         col.addView(toolbars)
@@ -365,6 +388,12 @@ class MainActivity : BaseExportActivity() {
         drawing.kneadStrength = prefs.kneadStrength
         drawing.fillTone = prefs.fillTone
         drawing.fillGap = prefs.fillGap
+        drawing.blendSize = prefs.blendSize
+        drawing.blendStrength = prefs.blendStrength
+        drawing.waterSize = prefs.waterSize
+        drawing.waterStrength = prefs.waterStrength
+        drawing.burnishEnabled = prefs.burnish
+        drawing.pipetteHold = prefs.pipetteHold
         drawing.smudgeMedia = prefs.smudgeMedia
         drawing.texture = prefs.texture
         drawing.hoverMenuEnabled = prefs.hoverMenu
@@ -377,6 +406,7 @@ class MainActivity : BaseExportActivity() {
     }
 
     private fun updateButtons() {
+        recordToolState()
         btnPencil.selectedState = drawing.tool == ToolId.PENCIL
         btnEraser.selectedState = drawing.tool == ToolId.ERASER
         btnSmudge.selectedState = drawing.tool == ToolId.SMUDGE
@@ -390,7 +420,10 @@ class MainActivity : BaseExportActivity() {
         btnSketch.isEnabled = drawing.hasSketchLayer
         btnKnead.selectedState = drawing.tool == ToolId.KNEAD
         btnFill.selectedState = drawing.tool == ToolId.FILL
-        btnHelpers.selectedState = drawing.rulerVisible || drawing.symmetry != 0 || drawing.perspective != 0 ||
+        btnBlend.selectedState = drawing.tool == ToolId.BLEND
+        btnWater.selectedState = drawing.tool == ToolId.WATER
+        btnPipette.selectedState = drawing.tool == ToolId.PIPETTE
+        btnHelpers.selectedState = drawing.rulerVisible || drawing.symmetry != 0 || drawing.perspective != 0 || drawing.kaleido != 0 ||
             drawing.gridDivisions != 0 || drawing.flipped
         btnPaper.label = Paper.names[drawing.paper]
         btnRef.selectedState = refWindow != null
@@ -405,6 +438,7 @@ class MainActivity : BaseExportActivity() {
     // ---------- Hårdhedsskala pr. materiale ----------
 
     private fun scaleKind() = when {
+        drawing.media == Media.FINELINER -> -1
         drawing.media == Media.CHARCOAL -> Palette.SCALE_CHARCOAL
         drawing.color != 0 -> Palette.SCALE_COLOR
         else -> Palette.SCALE_PENCIL
@@ -431,6 +465,7 @@ class MainActivity : BaseExportActivity() {
     private fun refreshTip() {
         val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
         btnTip.icon = when {
+            drawing.media == Media.FINELINER -> Icons.fineliner()
             drawing.color != 0 -> Icons.tip(drawing.color)
             drawing.media == Media.STICK -> Icons.stick()
             drawing.media == Media.CHARCOAL -> Icons.charcoal()
@@ -440,6 +475,7 @@ class MainActivity : BaseExportActivity() {
         btnColor.label = Palette.nameOf(drawing.color)
         val grade = Palette.gradeName(scaleKind(), drawing.hardness)
         val nm = when {
+            drawing.media == Media.FINELINER -> "Fineliner"
             drawing.media == Media.CHARCOAL -> if (grade == "Pilekul") "Pilekul" else "Kul $grade".lowercase().replaceFirstChar { it.uppercase() }
             drawing.color != 0 -> Palette.nameOf(drawing.color)
             else -> grade
@@ -529,7 +565,7 @@ class MainActivity : BaseExportActivity() {
             }
             col.addView(sectionTitle("Materiale"))
             val mChips = ArrayList<ToolBtn>()
-            val mIcons = listOf(Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
+            val mIcons = listOf(Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal(), Icons.fineliner())
             Media.names.forEachIndexed { i, n ->
                 mChips.add(chip(mIcons[i], n, drawing.media == i) {
                     drawing.media = i
@@ -541,14 +577,19 @@ class MainActivity : BaseExportActivity() {
             }
             col.addView(chipRow(*mChips.toTypedArray()))
             val kind = scaleKind()
-            col.addView(sectionTitle(when (kind) {
+            if (drawing.color != 0 && drawing.media != Media.FINELINER) {
+                col.addView(switch("Polering: hårdt tryk lukker papirets korn", drawing.burnishEnabled) {
+                    drawing.burnishEnabled = it; prefs.burnish = it
+                })
+            }
+            if (kind >= 0) col.addView(sectionTitle(when (kind) {
                 Palette.SCALE_CHARCOAL -> "Kultype  (pilekul er lyst og løst, blødt kul er mørkt)"
                 Palette.SCALE_COLOR -> "Stift"
                 else -> "Hårdhed"
             }))
             val chips = ArrayList<ToolBtn>()
             val row = chipRow()
-            val options = Palette.scaleOptions(kind)
+            val options = if (kind >= 0) Palette.scaleOptions(kind) else emptyList()
             options.forEachIndexed { k, (hv, label) ->
                 val icon = when (kind) {
                     Palette.SCALE_CHARCOAL -> Icons.charcoal()
@@ -627,6 +668,158 @@ class MainActivity : BaseExportActivity() {
         }
     }
 
+    private fun showBlendPanel() {
+        showPanel(btnBlend, "Blender") { col ->
+            col.addView(hint("Den farveløse blyant: smelter farver og grafit sammen og fylder papirets korn uden at tvære ud."))
+            col.addView(chipRow(*slider("Størrelse", 8f, 120f, drawing.blendSize, { "%.0f".format(it) }) {
+                drawing.blendSize = it; prefs.blendSize = it
+            }.toTypedArray()))
+            col.addView(chipRow(*slider("Styrke", 0.05f, 1f, drawing.blendStrength, { "${(it * 100).roundToInt()} %" }) {
+                drawing.blendStrength = it; prefs.blendStrength = it
+            }.toTypedArray()))
+        }
+    }
+
+    private fun showWaterPanel() {
+        showPanel(btnWater, "Vandpensel") { col ->
+            col.addView(hint("Akvarel: opløser stregerne – især farveblyant – til bløde, flydende felter."))
+            col.addView(chipRow(*slider("Størrelse", 10f, 150f, drawing.waterSize, { "%.0f".format(it) }) {
+                drawing.waterSize = it; prefs.waterSize = it
+            }.toTypedArray()))
+            col.addView(chipRow(*slider("Vand", 0.05f, 1f, drawing.waterStrength, { "${(it * 100).roundToInt()} %" }) {
+                drawing.waterStrength = it; prefs.waterStrength = it
+            }.toTypedArray()))
+        }
+    }
+
+    // ---------- Forrige værktøj ----------
+
+    private data class ToolState(val tool: Int, val media: Int, val color: Int, val hardness: Int)
+
+    private var curState: ToolState? = null
+    private var prevState: ToolState? = null
+
+    private fun recordToolState() {
+        val now = ToolState(drawing.tool, drawing.media, drawing.color, drawing.hardness)
+        if (now != curState) {
+            if (curState != null) prevState = curState
+            curState = now
+        }
+    }
+
+    private fun swapTool() {
+        val p = prevState ?: run { toast("Intet forrige værktøj endnu"); return }
+        drawing.media = p.media; prefs.media = p.media
+        drawing.color = p.color; prefs.color = p.color
+        setScaleHardness(p.hardness)
+        selectTool(p.tool)
+        toast("Skiftet til forrige værktøj")
+    }
+
+    // ---------- Kamera ----------
+
+    @Suppress("DEPRECATION")
+    private fun takePhoto(req: Int) {
+        try {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val f = File(dir, "foto.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+            val i = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivityForResult(i, req)
+        } catch (e: Exception) {
+            toast("Kunne ikke åbne kameraet")
+        }
+    }
+
+    private fun cameraFile() = File(File(cacheDir, "camera"), "foto.jpg")
+
+    // ---------- Flipbog ----------
+
+    private fun loadOnion() {
+        val m = nb
+        if (!prefs.onion || m == null || pageIndex == 0) {
+            drawing.setOnion(null)
+            return
+        }
+        val copy = m.copy()
+        val prev = copy.pages[pageIndex - 1]
+        val token = loadToken
+        io.execute {
+            val full = try {
+                store.renderPage(copy, prev, RenderOpts(false, false, false, false), false)
+            } catch (e: Throwable) { null } ?: return@execute
+            val half = Bitmap.createScaledBitmap(full, (full.width / 2).coerceAtLeast(1), (full.height / 2).coerceAtLeast(1), true)
+            full.recycle()
+            runOnUiThread { if (token == loadToken) drawing.setOnion(half) else half.recycle() }
+        }
+    }
+
+    private fun playFlipbook() {
+        val m = nb ?: return
+        savePage()
+        val copy = m.copy()
+        if (copy.pages.size < 2) {
+            toast("Flipbogen skal have mindst to sider")
+            return
+        }
+        val frames = ArrayList<Bitmap>()
+        val img = android.widget.ImageView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        val handler = android.os.Handler(mainLooper)
+        var idx = 0
+        var running = true
+        val tick = object : Runnable {
+            override fun run() {
+                if (!running) return
+                if (frames.isNotEmpty()) {
+                    img.setImageBitmap(frames[idx % frames.size])
+                    idx++
+                }
+                handler.postDelayed(this, (1000 / prefs.fps.coerceIn(1, 30)).toLong())
+            }
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)) }
+        col.addView(img, LinearLayout.LayoutParams(dp(640), dp(420)))
+        col.addView(chipRow(*slider("Billeder/sek", 1f, 24f, prefs.fps.toFloat(), { "${it.roundToInt()}" }) {
+            prefs.fps = it.roundToInt()
+        }.toTypedArray()))
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Flipbog (${copy.pages.size} sider)")
+            .setView(col)
+            .setPositiveButton("Luk", null)
+            .create()
+        dlg.setOnDismissListener {
+            running = false
+            handler.removeCallbacks(tick)
+            frames.forEach { it.recycle() }
+            frames.clear()
+        }
+        dlg.show()
+        handler.post(tick)
+        val opts = RenderOpts(true, true, false, false)
+        val tex = drawing.texture
+        io.execute {
+            for (p in copy.pages.take(60)) {
+                if (!running) break
+                try {
+                    val full = store.renderPage(copy, p, opts, tex)
+                    val w = 1000
+                    val h = (full.height.toLong() * w / full.width).toInt().coerceAtLeast(1)
+                    val small = Bitmap.createScaledBitmap(full, w, h, true)
+                    full.recycle()
+                    runOnUiThread { if (running) frames.add(small) else small.recycle() }
+                } catch (e: Throwable) {
+                    break
+                }
+            }
+        }
+    }
+
     private fun showKneadPanel() {
         showPanel(btnKnead, "Æltegummi") { col ->
             col.addView(hint("Løfter grafitten gradvist – godt til lys og bløde overgange."))
@@ -677,7 +870,9 @@ class MainActivity : BaseExportActivity() {
                     showLayerPanel()
                 })
                 row.addView(TextView(this).apply {
-                    text = l.name + (if (l.isSketch) "  (blå)" else "") + "   ${(l.opacity * 100).roundToInt()} %"
+                    text = l.name + (if (l.isSketch) "  (blå)" else "") +
+                        (if (l.isLight) "  (${LayerMeta.blendNames[l.blend.coerceIn(0, 5)].substringBefore(" ")})" else "") +
+                        "   ${(l.opacity * 100).roundToInt()} %"
                     textSize = 16f
                     setTextColor(0xFF111111.toInt())
                     if (active) setTypeface(typeface, Typeface.BOLD)
@@ -692,6 +887,15 @@ class MainActivity : BaseExportActivity() {
             col.addView(chipRow(
                 btn(Icons.add(), "Nyt lag") {
                     if (drawing.addLayer() == null) toast("Højst ${DrawingView.MAX_LAYERS} lag")
+                    showLayerPanel()
+                },
+                btn(Icons.colorDot(0xFFE2482E.toInt()), "Nyt farvelag") {
+                    val l = drawing.addLayer(light = true)
+                    if (l == null) toast("Højst ${DrawingView.MAX_LAYERS} lag")
+                    else {
+                        drawing.updateLayer(l.id) { m -> m.name = "Farvelag"; m.blend = 3 }
+                        toast("Farvelag med blanding \"Farve\": mal farve oven på en blyanttegning")
+                    }
                     showLayerPanel()
                 }
             ))
@@ -712,7 +916,8 @@ class MainActivity : BaseExportActivity() {
         val menu = PopupMenu(this, anchor)
         menu.menu.add(0, 0, 0, "Omdøb")
         menu.menu.add(0, 1, 1, "Synlighed …")
-        menu.menu.add(0, 2, 2, if (l.isSketch) "Vis som almindeligt lag" else "Vis som blå skitse")
+        if (l.isLight) menu.menu.add(0, 8, 2, "Blanding …")
+        else menu.menu.add(0, 2, 2, if (l.isSketch) "Vis som almindeligt lag" else "Vis som blå skitse")
         menu.menu.add(0, 3, 3, "Flyt op")
         menu.menu.add(0, 4, 4, "Flyt ned")
         menu.menu.add(0, 5, 5, "Duplikér")
@@ -742,6 +947,11 @@ class MainActivity : BaseExportActivity() {
                 4 -> drawing.moveLayer(l.id, -1)
                 5 -> if (drawing.duplicateLayer(l.id) == null) toast("Højst ${DrawingView.MAX_LAYERS} lag")
                 6 -> drawing.clearLayer(l.id)
+                8 -> AlertDialog.Builder(this).setTitle("Blanding for \"${l.name}\"")
+                    .setItems(LayerMeta.blendNames.toTypedArray()) { _, which ->
+                        drawing.updateLayer(l.id) { m -> m.blend = which }
+                        showLayerPanel()
+                    }.show()
                 7 -> AlertDialog.Builder(this).setTitle("Slet laget \"${l.name}\"?")
                     .setMessage("Laget og dets fortrydhistorik slettes.")
                     .setNegativeButton("Annullér", null)
@@ -820,6 +1030,31 @@ class MainActivity : BaseExportActivity() {
                 btn(Icons.fullscreen(), "Fuld skærm") { panel?.dismiss(); setFullscreen(true) }
             ))
             col.addView(hint("Drej lærredet med to fingre. Det klikker på plads ved 0°, 90°, 180° og 270°."))
+
+            col.addView(sectionTitle("Kalejdoskop"))
+            val kChips = ArrayList<ToolBtn>()
+            listOf(0 to "Fra", 3 to "3", 4 to "4", 6 to "6", 8 to "8", 12 to "12").forEachIndexed { i, (v, t) ->
+                kChips.add(chip(Icons.kaleido(), t, drawing.kaleido == v) {
+                    drawing.kaleido = v
+                    kChips.forEachIndexed { k, b -> b.selectedState = k == i }
+                    updateButtons()
+                })
+            }
+            col.addView(chipRow(*kChips.toTypedArray()))
+            col.addView(hint("Spejler alt, du tegner, i det valgte antal dele omkring midten."))
+
+            col.addView(sectionTitle("Flipbog (siderne som animation)"))
+            lateinit var onionChip: ToolBtn
+            onionChip = chip(Icons.layers(), "Løgskræl", prefs.onion) {
+                prefs.onion = !prefs.onion
+                onionChip.selectedState = prefs.onion
+                loadOnion()
+            }
+            col.addView(chipRow(
+                onionChip,
+                btn(Icons.play(), "Afspil") { panel?.dismiss(); playFlipbook() }
+            ))
+            col.addView(hint("Løgskræl viser forrige side svagt under den, du tegner på."))
         }
     }
 
@@ -829,7 +1064,7 @@ class MainActivity : BaseExportActivity() {
             val swatches = ArrayList<PaperSwatch>()
             var row = chipRow()
             Paper.names.forEachIndexed { i, n ->
-                if (i == 4) { col.addView(row); row = chipRow() }
+                if (i > 0 && i % 4 == 0) { col.addView(row); row = chipRow() }
                 val cell = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
@@ -874,6 +1109,17 @@ class MainActivity : BaseExportActivity() {
             col.addView(switch("Papirstruktur", drawing.texture) {
                 drawing.texture = it; prefs.texture = it
             })
+
+            col.addView(sectionTitle("Papirets tand (denne side)"))
+            val gChips = ArrayList<ToolBtn>()
+            listOf("Glat", "Normal", "Groft").forEachIndexed { i, t ->
+                gChips.add(chip(Icons.paper(), t, drawing.grain == i) {
+                    drawing.grain = i
+                    gChips.forEachIndexed { k, b -> b.selectedState = k == i }
+                })
+            }
+            col.addView(chipRow(*gChips.toTypedArray()))
+            col.addView(hint("Glat papir giver fint korn, groft papir (fx akvarelpapir) giver tydelige huller i stregen."))
         }
     }
 
@@ -883,7 +1129,8 @@ class MainActivity : BaseExportActivity() {
             col.addView(chipRow(
                 btn(Icons.book(), "Ny notesbog") { panel?.dismiss(); newNotebook() },
                 btn(Icons.image(), "Foto som underlag") { panel?.dismiss(); pickImage() },
-                btn(Icons.import(), "Importér PDF") { panel?.dismiss(); pickPdf() }
+                btn(Icons.import(), "Importér PDF") { panel?.dismiss(); pickPdf() },
+                btn(Icons.camera(), "Foto som underlag") { panel?.dismiss(); takePhoto(REQ_CAM_UNDER) }
             ))
             col.addView(sectionTitle("Visning"))
             col.addView(chipRow(
@@ -1084,7 +1331,9 @@ class MainActivity : BaseExportActivity() {
         val fy = y + loc[1] - floc[1]
         val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
         val items = listOf(
+            RadialItem("Forrige", Icons.swap()) { swapTool() },
             RadialItem("Blyant", Icons.pencil()) { selectTool(ToolId.PENCIL) },
+            RadialItem("Pipette", Icons.pipette()) { selectTool(ToolId.PIPETTE) },
             RadialItem("Spids", Icons.tip(TIP_GRAYS[h])) { selectTool(ToolId.PENCIL); showTipPanel() },
             RadialItem("Farve", Icons.colorDot(drawing.color)) { showColorPanel() },
             RadialItem("Viskelæder", Icons.eraser()) { selectTool(ToolId.ERASER) },
@@ -1130,6 +1379,7 @@ class MainActivity : BaseExportActivity() {
         val w = RefWindow(this,
             onPick = { pickReference() },
             onClose = { toggleReference() },
+            onCamera = { takePhoto(REQ_CAM_REF) },
             onMoved = { x, y, ww, hh -> prefs.refX = x; prefs.refY = y; prefs.refW = ww; prefs.refH = hh }
         )
         val ww = if (prefs.refW > 0) prefs.refW else dp(360)
@@ -1306,6 +1556,7 @@ class MainActivity : BaseExportActivity() {
                     pb.recycle()
                 } else {
                     drawing.setPage(pb, pc)
+                    loadOnion()
                     updateButtons()
                 }
             }
@@ -1320,6 +1571,7 @@ class MainActivity : BaseExportActivity() {
         p.paper = drawing.paper
         p.underAlpha = drawing.underAlpha
         p.tone = drawing.tone
+        p.grain = drawing.grain
         p.layers = snap.layerMetas.map { it.copy() }.toMutableList()
         if (snap.underState == 1) p.hasUnder = true
         if (snap.underState == 2) p.hasUnder = false
@@ -1616,6 +1868,19 @@ class MainActivity : BaseExportActivity() {
                     updateButtons()
                 }
             }
+            REQ_CAM_UNDER -> if (resultCode == RESULT_OK && cameraFile().exists()) importImage(Uri.fromFile(cameraFile()))
+            REQ_CAM_REF -> if (resultCode == RESULT_OK && cameraFile().exists()) {
+                val keep = File(filesDir, "reference.jpg")
+                try {
+                    cameraFile().copyTo(keep, overwrite = true)
+                    prefs.refUri = Uri.fromFile(keep).toString()
+                    showReference()
+                    loadReference(Uri.fromFile(keep))
+                    updateButtons()
+                } catch (e: Exception) {
+                    toast("Kunne ikke gemme fotoet")
+                }
+            }
             REQ_PAGES -> {
                 val m = nb
                 val pid = data?.getStringExtra("page")
@@ -1796,6 +2061,12 @@ class MainActivity : BaseExportActivity() {
         col.addView(switch("Hold pennen stille i slutningen af en streg = ret linje/cirkel/firkant", drawing.shapesEnabled) {
             drawing.shapesEnabled = it; prefs.shapes = it
         })
+
+        col.addView(header("Pipette"))
+        col.addView(switch("Hold pennen stille i begyndelsen af en streg = hent farve", drawing.pipetteHold) {
+            drawing.pipetteHold = it; prefs.pipetteHold = it
+        })
+        col.addView(hint("Dobbelttryk med én finger skifter til det forrige værktøj."))
 
         col.addView(header("Hurtigmenu"))
         col.addView(hint("Åbnes ved at trykke på pennens sideknap (se nedenfor) eller ved at holde en finger stille på papiret i et halvt sekund."))

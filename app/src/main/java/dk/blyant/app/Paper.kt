@@ -26,7 +26,17 @@ object Paper {
     const val MUSIC = 5
     const val ISO = 6
     const val MM = 7
-    val names = listOf("Blank", "Linjer", "Tern", "Prikker", "Skrivelinjer", "Nodepapir", "Isometrisk", "Millimeter")
+    const val COMIC = 8
+    const val STORYBOARD = 9
+    const val MARGIN = 10
+    val names = listOf(
+        "Blank", "Linjer", "Tern", "Prikker", "Skrivelinjer", "Nodepapir", "Isometrisk", "Millimeter",
+        "Tegneserie", "Storyboard", "Skitsebog"
+    )
+    private val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF9AA6B2.toInt(); strokeWidth = 3f; style = Paint.Style.STROKE
+    }
+    private val captionLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFC9D3DD.toInt(); strokeWidth = 2f }
 
     val toneNames = listOf("Hvid", "Creme", "Kraft", "Grå", "Blålig")
     private val toneColors = intArrayOf(
@@ -146,6 +156,43 @@ object Paper {
                     k += l
                 }
             }
+            COMIC -> {
+                // 3 rækker; øverste og nederste delt i to, midterste én bred ramme
+                val m = fw * 0.04f
+                val g = fw * 0.02f
+                val rowH = (fh - 2 * m - 2 * g) / 3f
+                val colW = (fw - 2 * m - g) / 2f
+                for (r in 0 until 3) {
+                    val t = m + r * (rowH + g)
+                    if (r == 1) c.drawRect(m, t, fw - m, t + rowH, frame)
+                    else {
+                        c.drawRect(m, t, m + colW, t + rowH, frame)
+                        c.drawRect(m + colW + g, t, fw - m, t + rowH, frame)
+                    }
+                }
+            }
+            STORYBOARD -> {
+                // 3 × 2 billedfelter med to tekstlinjer under hvert
+                val m = fw * 0.04f
+                val g = fw * 0.03f
+                val cols = 3
+                val rows = 2
+                val cellW = (fw - 2 * m - (cols - 1) * g) / cols
+                val cellH = (fh - 2 * m - (rows - 1) * g) / rows
+                val picH = minOf(cellW * 9f / 16f, cellH * 0.7f)
+                for (r in 0 until rows) for (k in 0 until cols) {
+                    val l = m + k * (cellW + g)
+                    val t = m + r * (cellH + g)
+                    c.drawRect(l, t, l + cellW, t + picH, frame)
+                    val ly = t + picH + (cellH - picH) * 0.4f
+                    c.drawLine(l, ly, l + cellW, ly, captionLine)
+                    c.drawLine(l, ly + (cellH - picH) * 0.3f, l + cellW, ly + (cellH - picH) * 0.3f, captionLine)
+                }
+            }
+            MARGIN -> {
+                val m = minOf(fw, fh) * 0.06f
+                c.drawRect(m, m, fw - m, fh - m, captionLine)
+            }
             MM -> {
                 val s = 10f
                 var i = 0
@@ -187,7 +234,16 @@ object Paper {
     /** Maling for et lag: ganges på, med gennemsigtighed og evt. blå skitsefarve. */
     fun layerPaint(l: LayerMeta): Paint = when {
         l.isSketch -> sketchPaint(l.opacity, true)
-        l.isLight -> Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = (l.opacity * 255).toInt().coerceIn(0, 255) }
+        l.isLight -> Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = (l.opacity * 255).toInt().coerceIn(0, 255)
+            when (l.blend) {
+                1 -> blendMode = BlendMode.MULTIPLY
+                2 -> blendMode = BlendMode.SCREEN
+                3 -> blendMode = BlendMode.COLOR
+                4 -> blendMode = BlendMode.OVERLAY
+                5 -> blendMode = BlendMode.DARKEN
+            }
+        }
         else -> Paint(Paint.FILTER_BITMAP_FLAG).apply {
             blendMode = BlendMode.MULTIPLY
             alpha = (l.opacity * 255).toInt().coerceIn(0, 255)

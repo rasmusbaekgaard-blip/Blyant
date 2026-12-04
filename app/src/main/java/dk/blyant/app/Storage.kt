@@ -27,15 +27,17 @@ class LayerMeta(
     var visible: Boolean = true,
     var locked: Boolean = false,
     var opacity: Float = 1f,
-    var tint: Int = 0
+    var tint: Int = 0,
+    /** Blandingstilstand for gennemsigtige lag: 0 normal, 1 gang, 2 lysere, 3 farve, 4 overlay, 5 skygge. */
+    var blend: Int = 0
 ) {
-    fun copy() = LayerMeta(id, name, visible, locked, opacity, tint)
+    fun copy() = LayerMeta(id, name, visible, locked, opacity, tint, blend)
     val isSketch get() = tint == 1
     /** Højlyslag: gennemsigtigt, farver dækker (hvid på farvet papir). */
     val isLight get() = tint == 2
 
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("visible", visible)
-        .put("locked", locked).put("opacity", opacity.toDouble()).put("tint", tint)
+        .put("locked", locked).put("opacity", opacity.toDouble()).put("tint", tint).put("blend", blend)
 
     companion object {
         const val SKETCH = 0
@@ -56,8 +58,10 @@ class LayerMeta(
 
         fun fromJson(j: JSONObject) = LayerMeta(
             j.getInt("id"), j.optString("name", "Lag"), j.optBoolean("visible", true),
-            j.optBoolean("locked", false), j.optDouble("opacity", 1.0).toFloat(), j.optInt("tint")
+            j.optBoolean("locked", false), j.optDouble("opacity", 1.0).toFloat(), j.optInt("tint"), j.optInt("blend")
         )
+
+        val blendNames = listOf("Normal (dækkende)", "Gang", "Lysere", "Farve", "Overlay", "Skygge")
     }
 }
 
@@ -67,9 +71,11 @@ class PageMeta(
     var hasUnder: Boolean,
     var underAlpha: Float,
     var tone: Int = 0,
-    var layers: MutableList<LayerMeta> = LayerMeta.defaults()
+    var layers: MutableList<LayerMeta> = LayerMeta.defaults(),
+    /** Papirets tand: 0 glat, 1 normal, 2 groft. */
+    var grain: Int = 1
 ) {
-    fun copy() = PageMeta(id, paper, hasUnder, underAlpha, tone, layers.map { it.copy() }.toMutableList())
+    fun copy() = PageMeta(id, paper, hasUnder, underAlpha, tone, layers.map { it.copy() }.toMutableList(), grain)
 }
 
 class NotebookMeta(
@@ -106,7 +112,7 @@ class NotebookMeta(
             arr.put(
                 JSONObject().put("id", p.id).put("paper", p.paper)
                     .put("under", p.hasUnder).put("underAlpha", p.underAlpha.toDouble())
-                    .put("tone", p.tone).put("layers", la)
+                    .put("tone", p.tone).put("layers", la).put("grain", p.grain)
             )
         }
         return JSONObject().put("w", width).put("h", height).put("title", title)
@@ -126,7 +132,7 @@ class NotebookMeta(
                 else (0 until la.length()).map { k -> LayerMeta.fromJson(la.getJSONObject(k)) }.toMutableList()
                 PageMeta(
                     p.getString("id"), p.optInt("paper"), p.optBoolean("under"),
-                    p.optDouble("underAlpha", 0.5).toFloat(), p.optInt("tone"), layers
+                    p.optDouble("underAlpha", 0.5).toFloat(), p.optInt("tone"), layers, p.optInt("grain", 1)
                 )
             }.toMutableList()
             return NotebookMeta(
@@ -396,7 +402,7 @@ class DrawingStore(ctx: Context) {
     /** Kopierer siden ind lige efter sig selv (uden fortrydhistorik). */
     fun duplicatePage(m: NotebookMeta, index: Int): PageMeta? {
         val p = m.pages.getOrNull(index) ?: return null
-        val np = p.copy().let { PageMeta(newPageId(), it.paper, it.hasUnder, it.underAlpha, it.tone, it.layers) }
+        val np = p.copy().let { PageMeta(newPageId(), it.paper, it.hasUnder, it.underAlpha, it.tone, it.layers, it.grain) }
         val src = pageDir(m.id, p.id)
         val dst = pageDir(m.id, np.id).apply { mkdirs() }
         src.listFiles()?.forEach { f ->
@@ -465,6 +471,14 @@ class Prefs(ctx: Context) {
     var smudgeMedia by IntPref("smudgeMedia", -1)
     var fillTone by FloatPref("fillTone", 0.4f)
     var fillGap by IntPref("fillGap", 8)
+    var blendSize by FloatPref("blendSize", 30f)
+    var blendStrength by FloatPref("blendStrength", 0.6f)
+    var waterSize by FloatPref("waterSize", 40f)
+    var waterStrength by FloatPref("waterStrength", 0.6f)
+    var burnish by BoolPref("burnish", true)
+    var pipetteHold by BoolPref("pipetteHold", true)
+    var onion by BoolPref("onion", false)
+    var fps by IntPref("fps", 8)
     var gamma by FloatPref("gamma", 1f)
     var minPressure by FloatPref("minPressure", 0f)
     var smoothing by FloatPref("smoothing", 0.3f)

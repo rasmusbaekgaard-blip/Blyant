@@ -19,6 +19,7 @@ class RefWindow(
     context: Context,
     private val onPick: () -> Unit,
     private val onClose: () -> Unit,
+    private val onCamera: () -> Unit,
     private val onMoved: (x: Int, y: Int, w: Int, h: Int) -> Unit
 ) : LinearLayout(context) {
 
@@ -54,6 +55,7 @@ class RefWindow(
         }
         bar.addView(title, LayoutParams(0, dp(36), 1f).apply { gravity = Gravity.CENTER_VERTICAL })
         bar.addView(smallButton("Billede…") { onPick() })
+        bar.addView(smallButton("Kamera") { onCamera() })
         bar.addView(smallButton("×") { onClose() })
         title.gravity = Gravity.CENTER_VERTICAL
         title.setOnTouchListener { _, e -> drag(e, resize = false); true }
