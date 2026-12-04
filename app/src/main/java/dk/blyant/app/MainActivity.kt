@@ -262,8 +262,8 @@ class MainActivity : BaseExportActivity() {
         bar.addView(group(btnPencil, btnTip, btnEraser, btnSmudge, btnLasso))
 
         // Lag
-        btnLayer = btn(Icons.layers(), "Lag: Rent") { showLayerPanel() }
-        btnLayer.setOnLongClickListener { toggleLayer(); true }
+        btnLayer = btn(Icons.layers(), "Lag: Rent") { toggleLayer() }
+        btnLayer.setOnLongClickListener { showLayerPanel(); true }
         btnSketch = btn(Icons.eye(), "Skitse") { toggleSketchVisible() }
         bar.addView(group(btnLayer, btnSketch))
 
@@ -507,7 +507,7 @@ class MainActivity : BaseExportActivity() {
                 updateButtons()
             }
             col.addView(chipRow(ink, sk))
-            col.addView(hint("Hold på Lag-knappen for hurtigt at skifte mellem lagene."))
+            col.addView(hint("Et tryk på Lag-knappen skifter mellem lagene. Hold den inde for dette panel."))
 
             col.addView(sectionTitle("Skitselag"))
             col.addView(switch("Vis skitselag", drawing.sketchVisible) {
