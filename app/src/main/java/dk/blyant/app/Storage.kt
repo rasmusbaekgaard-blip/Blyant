@@ -443,6 +443,11 @@ class Prefs(ctx: Context) {
 
     var hardness by IntPref("hardness", 1)
     var color by IntPref("color", 0)
+    var hardCharcoal by IntPref("hardCharcoal", 2)
+    var hardColor by IntPref("hardColor", 1)
+    var customColors: List<Int>
+        get() = (sp.getString("customColors", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }
+        set(v) = sp.edit().putString("customColors", v.joinToString(",")).apply()
     var media by IntPref("media", 0)
     var pencilSize by FloatPref("pencilSize", 6f)
     var eraserSize by FloatPref("eraserSize", 36f)

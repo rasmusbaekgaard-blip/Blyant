@@ -343,6 +343,7 @@ class MainActivity : BaseExportActivity() {
     private fun applyPrefs() {
         drawing.hardness = prefs.hardness
         drawing.color = prefs.color
+        applyScaleHardness()
         drawing.pencilSize = prefs.pencilSize
         drawing.eraserSize = prefs.eraserSize
         drawing.smudgeSize = prefs.smudgeSize
@@ -398,6 +399,32 @@ class MainActivity : BaseExportActivity() {
         btnNext.isEnabled = pageIndex < n - 1
     }
 
+    // ---------- Hårdhedsskala pr. materiale ----------
+
+    private fun scaleKind() = when {
+        drawing.media == Media.CHARCOAL -> Palette.SCALE_CHARCOAL
+        drawing.color != 0 -> Palette.SCALE_COLOR
+        else -> Palette.SCALE_PENCIL
+    }
+
+    /** Hent den gemte hårdhed for det aktuelle materiale. */
+    private fun applyScaleHardness() {
+        drawing.hardness = when (scaleKind()) {
+            Palette.SCALE_CHARCOAL -> prefs.hardCharcoal
+            Palette.SCALE_COLOR -> prefs.hardColor
+            else -> prefs.hardness
+        }
+    }
+
+    private fun setScaleHardness(v: Int) {
+        drawing.hardness = v
+        when (scaleKind()) {
+            Palette.SCALE_CHARCOAL -> prefs.hardCharcoal = v
+            Palette.SCALE_COLOR -> prefs.hardColor = v
+            else -> prefs.hardness = v
+        }
+    }
+
     private fun refreshTip() {
         val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
         btnTip.icon = when {
@@ -406,10 +433,11 @@ class MainActivity : BaseExportActivity() {
             drawing.media == Media.CHARCOAL -> Icons.charcoal()
             else -> Icons.tip(TIP_GRAYS[h])
         }
+        val grade = Palette.gradeName(scaleKind(), drawing.hardness)
         val nm = when {
+            drawing.media == Media.CHARCOAL -> if (grade == "Pilekul") "Pilekul" else "Kul $grade".lowercase().replaceFirstChar { it.uppercase() }
             drawing.color != 0 -> Palette.nameOf(drawing.color)
-            drawing.media == Media.CHARCOAL -> "Kul"
-            else -> HARDNESSES[h].name
+            else -> grade
         }
         btnTip.label = "$nm · ${drawing.pencilSize.roundToInt()}"
     }
@@ -467,10 +495,17 @@ class MainActivity : BaseExportActivity() {
             col.addView(sectionTitle("Farve  (farver blandes som farveblyanter: gul over blå bliver grøn)"))
             val swatches = ArrayList<ColorDot>()
             fun pick(c: Int) {
+                val kindBefore = scaleKind()
                 drawing.color = c
                 prefs.color = c
                 swatches.forEach { it.selectedState = it.color == c }
                 preview.color = c
+                if (scaleKind() != kindBefore) {
+                    applyScaleHardness()
+                    refreshTip()
+                    showTipPanel()
+                    return
+                }
                 refreshTip()
             }
             val graphiteRow = chipRow()
@@ -493,6 +528,23 @@ class MainActivity : BaseExportActivity() {
                 }
                 col.addView(row)
             }
+            col.addView(sectionTitle("Egne farver  (tryk + for at vælge frit · hold for at fjerne)"))
+            val customRow = chipRow()
+            for (c in prefs.customColors) {
+                val dot = ColorDot(this, c).apply {
+                    selectedState = drawing.color == c
+                    setOnClickListener { pick(c) }
+                    setOnLongClickListener {
+                        prefs.customColors = prefs.customColors - c
+                        showTipPanel()
+                        true
+                    }
+                }
+                swatches.add(dot)
+                customRow.addView(dot, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+            }
+            customRow.addView(btn(Icons.add(), "Vælg farve") { showColorPicker() })
+            col.addView(customRow)
             col.addView(sectionTitle("Materiale"))
             val mChips = ArrayList<ToolBtn>()
             val mIcons = listOf(Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
@@ -500,21 +552,32 @@ class MainActivity : BaseExportActivity() {
                 mChips.add(chip(mIcons[i], n, drawing.media == i) {
                     drawing.media = i
                     prefs.media = i
-                    mChips.forEachIndexed { k, b -> b.selectedState = k == i }
-                    preview.media = i
+                    applyScaleHardness()
                     refreshTip()
+                    showTipPanel()
                 })
             }
             col.addView(chipRow(*mChips.toTypedArray()))
-            col.addView(sectionTitle("Hårdhed"))
+            val kind = scaleKind()
+            col.addView(sectionTitle(when (kind) {
+                Palette.SCALE_CHARCOAL -> "Kultype  (pilekul er lyst og løst, blødt kul er mørkt)"
+                Palette.SCALE_COLOR -> "Stift"
+                else -> "Hårdhed"
+            }))
             val chips = ArrayList<ToolBtn>()
             val row = chipRow()
-            HARDNESSES.forEachIndexed { i, h ->
-                val c = chip(Icons.tip(TIP_GRAYS[i]), h.name, drawing.hardness == i) {
-                    drawing.hardness = i
-                    prefs.hardness = i
-                    chips.forEachIndexed { k, b -> b.selectedState = k == i }
-                    preview.hardness = i
+            val options = Palette.scaleOptions(kind)
+            options.forEachIndexed { k, (hv, label) ->
+                val icon = when (kind) {
+                    Palette.SCALE_CHARCOAL -> Icons.charcoal()
+                    Palette.SCALE_COLOR -> Icons.tip(drawing.color)
+                    else -> Icons.tip(TIP_GRAYS[hv])
+                }
+                val nearest = options.minByOrNull { kotlin.math.abs(it.first - drawing.hardness) }?.first
+                val c = chip(icon, label, nearest == hv) {
+                    setScaleHardness(hv)
+                    chips.forEachIndexed { j, b -> b.selectedState = j == k }
+                    preview.hardness = hv
                     refreshTip()
                 }
                 chips.add(c)
@@ -846,6 +909,54 @@ class MainActivity : BaseExportActivity() {
         }
     }
 
+    // ---------- Fri farvevalg ----------
+
+    private fun showColorPicker() {
+        panel?.dismiss()
+        var chosen = if (drawing.color != 0) drawing.color else 0xFF2F6CC0.toInt()
+        val col = dialogColumn()
+        val preview = ColorDot(this, chosen)
+        val hex = TextView(this).apply { textSize = 15f; setPadding(dp(12), 0, 0, 0) }
+        fun hexOf(c: Int) = String.format("#%06X", c and 0xFFFFFF)
+        hex.text = hexOf(chosen)
+        val previewHolder = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        var dot = preview
+        previewHolder.addView(dot, LinearLayout.LayoutParams(dp(48), dp(48)))
+        previewHolder.addView(hex)
+        val picker = ColorPickerView(this, chosen) { c ->
+            chosen = c
+            hex.text = hexOf(c)
+            previewHolder.removeView(dot)
+            dot = ColorDot(this, c)
+            previewHolder.addView(dot, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }
+        col.addView(picker, LinearLayout.LayoutParams(dp(340), dp(300)))
+        col.addView(previewHolder, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(12) })
+        col.addView(hint("Lyse farver blandes svagt, mørke farver dækker mere – som rigtige farveblyanter."))
+        fun use(save: Boolean) {
+            val c = chosen or 0xFF000000.toInt()
+            if (save) prefs.customColors = (prefs.customColors - c + c).takeLast(10)
+            val kindBefore = scaleKind()
+            drawing.color = c
+            prefs.color = c
+            if (scaleKind() != kindBefore) applyScaleHardness()
+            selectTool(ToolId.PENCIL)
+            refreshTip()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Vælg farve")
+            .setView(ScrollView(this).apply { addView(col) })
+            .setNegativeButton("Annullér", null)
+            .setNeutralButton("Brug") { _, _ -> use(false) }
+            .setPositiveButton("Gem og brug") { _, _ -> use(true) }
+            .show()
+    }
+
     // ---------- Favoritter ----------
 
     private fun favVisual(s: String?): Pair<Icon, String> {
@@ -897,11 +1008,11 @@ class MainActivity : BaseExportActivity() {
             ToolId.SMUDGE -> { drawing.smudgeSize = size; prefs.smudgeSize = size }
             else -> {
                 val h = f.getOrNull(1)?.toIntOrNull() ?: 1
-                drawing.hardness = h; prefs.hardness = h
                 drawing.pencilSize = size; prefs.pencilSize = size
                 f.getOrNull(3)?.toFloatOrNull()?.let { drawing.tiltStrength = it; prefs.tiltStrength = it }
                 f.getOrNull(4)?.toIntOrNull()?.let { drawing.media = it; prefs.media = it }
                 (f.getOrNull(5)?.toIntOrNull() ?: 0).let { drawing.color = it; prefs.color = it }
+                setScaleHardness(h)
             }
         }
         selectTool(t)

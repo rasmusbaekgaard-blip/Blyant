@@ -354,6 +354,64 @@ class PaperSwatch(context: Context, private val type: Int, private val tone: Int
     }
 }
 
+/** Farvevælger: mætning/lysstyrke i feltet, farvetone i bjælken nederst. */
+class ColorPickerView(context: Context, initial: Int, private val onChange: (Int) -> Unit) : View(context) {
+    private val hsv = FloatArray(3)
+    private val d = resources.displayMetrics.density
+    private val hueH get() = 34 * d
+    private val gap get() = 12 * d
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3 * d }
+    private var dragHue = false
+
+    val color get() = Color.HSVToColor(hsv)
+
+    init {
+        Color.colorToHSV(if (initial == 0) 0xFF2F6CC0.toInt() else initial, hsv)
+    }
+
+    private val squareBottom get() = height - hueH - gap
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val sb = squareBottom
+        val hueColor = Color.HSVToColor(floatArrayOf(hsv[0], 1f, 1f))
+        val sat = android.graphics.LinearGradient(0f, 0f, w, 0f, Color.WHITE, hueColor, android.graphics.Shader.TileMode.CLAMP)
+        val value = android.graphics.LinearGradient(0f, 0f, 0f, sb, Color.WHITE, Color.BLACK, android.graphics.Shader.TileMode.CLAMP)
+        paint.shader = android.graphics.ComposeShader(value, sat, android.graphics.PorterDuff.Mode.MULTIPLY)
+        c.drawRoundRect(RectF(0f, 0f, w, sb), 8 * d, 8 * d, paint)
+        val hues = IntArray(7) { Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f)) }
+        paint.shader = android.graphics.LinearGradient(0f, 0f, w, 0f, hues, null, android.graphics.Shader.TileMode.CLAMP)
+        c.drawRoundRect(RectF(0f, sb + gap, w, height.toFloat()), 8 * d, 8 * d, paint)
+        paint.shader = null
+        // Markører
+        val mx = hsv[1] * w
+        val my = (1 - hsv[2]) * sb
+        ring.color = if (hsv[2] > 0.5f) Color.BLACK else Color.WHITE
+        c.drawCircle(mx, my, 10 * d, ring)
+        val hx = hsv[0] / 360f * w
+        ring.color = Color.WHITE
+        c.drawRect(hx - 4 * d, sb + gap - 2 * d, hx + 4 * d, height.toFloat() + 2 * d, ring)
+    }
+
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        val w = width.toFloat()
+        if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            dragHue = e.y > squareBottom
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        if (dragHue) {
+            hsv[0] = (e.x / w * 360f).coerceIn(0f, 359.9f)
+        } else {
+            hsv[1] = (e.x / w).coerceIn(0f, 1f)
+            hsv[2] = (1 - e.y / squareBottom).coerceIn(0f, 1f)
+        }
+        invalidate()
+        onChange(color)
+        return true
+    }
+}
+
 /** Rund farveknap i paletten (0 = grafit). */
 class ColorDot(context: Context, val color: Int) : View(context) {
     var selectedState = false

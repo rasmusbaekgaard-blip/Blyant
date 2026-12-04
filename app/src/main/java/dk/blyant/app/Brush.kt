@@ -39,7 +39,7 @@ object Media {
 
     /** Hvor løst materialet sidder (0 = fast, 1 = løst pulver). */
     fun looseness(media: Int, hardness: Int): Float = when (media) {
-        CHARCOAL -> 1f
+        CHARCOAL -> if (hardness == 0) 1f else 0.8f // pilekul er løsest
         STICK -> 0.45f
         else -> floatArrayOf(0.05f, 0.12f, 0.2f, 0.3f, 0.4f)[hardness.coerceIn(0, 4)]
     }
@@ -64,8 +64,23 @@ object Palette {
     fun nameOf(color: Int): String {
         if (color == 0) return "Grafit"
         val i = colors.indexOf(color)
-        return if (i >= 0) names[i] else "Farve"
+        return if (i >= 0) names[i] else "Egen farve"
     }
+
+    /** Betegnelser for hårdhed afhænger af materialet. Værdien er hårdhedsindeks 0–4. */
+    const val SCALE_PENCIL = 0
+    const val SCALE_CHARCOAL = 1
+    const val SCALE_COLOR = 2
+
+    fun scaleOptions(kind: Int): List<Pair<Int, String>> = when (kind) {
+        SCALE_CHARCOAL -> listOf(0 to "Pilekul", 1 to "Hård", 2 to "Mellem", 4 to "Blød")
+        SCALE_COLOR -> listOf(1 to "Fast", 3 to "Blød")
+        else -> HARDNESSES.mapIndexed { i, h -> i to h.name }
+    }
+
+    fun gradeName(kind: Int, hardness: Int): String =
+        scaleOptions(kind).minByOrNull { kotlin.math.abs(it.first - hardness) }?.second ?: ""
+
 }
 
 /** Blyanthårdhed: hårde blyanter er lyse og kornede, bløde er mørke og fyldige. */
@@ -311,7 +326,12 @@ class StrokePainter(
         brush.knead.shader = RadialGradient(
             x, y, r, intArrayOf(white, white, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP
         )
-        val a = ((6 + 40 * p) * (0.3f + 1.4f * s.strength)).toInt().coerceIn(1, 255)
+        // Løst materiale (kul, især pilekul) løftes lettere end fast grafit
+        val l = maskBmp?.let { m ->
+            val xi = x.toInt(); val yi = y.toInt()
+            if (xi in 0 until m.width && yi in 0 until m.height) Color.alpha(m.getPixel(xi, yi)) / 255f else 0f
+        } ?: 0f
+        val a = ((6 + 40 * p) * (0.3f + 1.4f * s.strength) * lerp(0.7f, 1.6f, l)).toInt().coerceIn(1, 255)
         brush.knead.alpha = a
         c.drawCircle(x, y, r, brush.knead)
         // Æltegummiet tager det løse materiale først
