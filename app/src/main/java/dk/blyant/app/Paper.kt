@@ -184,36 +184,40 @@ object Paper {
         }
     }
 
-    /** Sætter en side sammen: papir, underlag, mønster, skitse og rent lag. */
+    /** Maling for et lag: ganges på, med gennemsigtighed og evt. blå skitsefarve. */
+    fun layerPaint(l: LayerMeta): Paint =
+        if (l.isSketch) sketchPaint(l.opacity, true)
+        else Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            blendMode = BlendMode.MULTIPLY
+            alpha = (l.opacity * 255).toInt().coerceIn(0, 255)
+        }
+
+    /** Sætter en side sammen: papir, underlag, mønster og synlige lag (nederst først). */
     fun renderPage(
-        ink: Bitmap, sketch: Bitmap?, under: Bitmap?, underAlpha: Float,
+        w: Int, h: Int, layers: List<Pair<LayerMeta, Bitmap>>, under: Bitmap?, underAlpha: Float,
         paperType: Int, tone: Int, texture: Boolean, o: RenderOpts
     ): Bitmap {
-        val useSketch = o.sketch && sketch != null
-        val r = if (o.crop) contentBounds(ink, if (useSketch) sketch else null)
-        else Rect(0, 0, ink.width, ink.height)
+        val used = layers.filter { (l, _) -> l.visible && (o.sketch || !l.isSketch) }
+        val r = if (o.crop) contentBounds(w, h, used.map { it.second }) else Rect(0, 0, w, h)
         val out = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.translate(-r.left.toFloat(), -r.top.toFloat())
-        if (o.paper) drawBackground(c, ink.width, ink.height, tone, texture) else c.drawColor(Color.WHITE)
+        if (o.paper) drawBackground(c, w, h, tone, texture) else c.drawColor(Color.WHITE)
         if (o.under && under != null) {
             c.drawBitmap(under, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
                 alpha = (underAlpha * 255).toInt().coerceIn(0, 255)
             })
         }
-        if (o.paper && paperType != PLAIN) draw(c, ink.width, ink.height, paperType)
-        if (useSketch) c.drawBitmap(sketch!!, 0f, 0f, sketchPaint(o.sketchOpacity, o.sketchBlue))
-        c.drawBitmap(ink, 0f, 0f, multiplyPaint())
+        if (o.paper && paperType != PLAIN) draw(c, w, h, paperType)
+        for ((l, b) in used) c.drawBitmap(b, 0f, 0f, layerPaint(l))
         return out
     }
 
     /** Område med streger + lidt luft. Hele siden hvis den er tom. */
-    fun contentBounds(a: Bitmap, b: Bitmap?, pad: Int = 40): Rect {
-        val w = a.width
-        val h = a.height
+    fun contentBounds(w: Int, h: Int, bitmaps: List<Bitmap>, pad: Int = 40): Rect {
         val row = IntArray(w)
         var minX = w; var minY = h; var maxX = -1; var maxY = -1
-        for (bmp in listOfNotNull(a, b)) {
+        for (bmp in bitmaps) {
             for (y in 0 until h) {
                 bmp.getPixels(row, 0, w, 0, y, w, 1)
                 for (x in 0 until w) {

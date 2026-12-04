@@ -83,6 +83,64 @@ object Icons {
     fun trash() = path("M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z")
     fun check() = path("M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
     fun copy() = path("M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zm3,4H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2zm0,16H8V7h11v14z")
+    fun lock() = path("M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM12,17c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2zM15.1,8H8.9V6c0,-1.71 1.39,-3.1 3.1,-3.1 1.71,0 3.1,1.39 3.1,3.1v2z")
+    fun unlock() = path("M12,17c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6h1.9c0,-1.71 1.39,-3.1 3.1,-3.1 1.71,0 3.1,1.39 3.1,3.1v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM18,20H6V10h12v10z")
+    fun fill() = path("M16.56,8.94L7.62,0 6.21,1.41l2.38,2.38 -5.15,5.15c-0.59,0.59 -0.59,1.54 0,2.12l5.5,5.5c0.29,0.29 0.68,0.44 1.06,0.44s0.77,-0.15 1.06,-0.44l5.5,-5.5c0.59,-0.58 0.59,-1.53 0,-2.12zM5.21,10L10,5.21 14.79,10H5.21zM19,11.5s-2,2.17 -2,3.5c0,1.1 0.9,2 2,2s2,-0.9 2,-2c0,-1.33 -2,-3.5 -2,-3.5z")
+    fun flip() = path("M15,21h2v-2h-2v2zM19,9h2V7h-2v2zM3,5v14c0,1.1 0.9,2 2,2h4v-2H5V5h4V3H5c-1.1,0 -2,0.9 -2,2zM19,3v2h2c0,-1.1 -0.9,-2 -2,-2zM11,23h2V1h-2v22zM19,17h2v-2h-2v2zM15,5h2V3h-2v2zM19,13h2v-2h-2v2zM19,21c1.1,0 2,-0.9 2,-2h-2v2z")
+
+    fun star(filled: Boolean) = path(
+        if (filled) "M12,17.27L18.18,21l-1.64,-7.03L22,9.24l-7.19,-0.61L12,2 9.19,8.63 2,9.24l5.46,4.73L5.82,21z"
+        else "M22,9.24l-7.19,-0.62L12,2 9.19,8.63 2,9.24l5.46,4.73L5.82,21 12,17.27 18.18,21l-1.63,-7.03L22,9.24zM12,15.4l-3.76,2.27 1,-4.28 -3.32,-2.88 4.38,-0.38L12,6.1l1.71,4.04 4.38,0.38 -3.32,2.88 1,4.28L12,15.4z"
+    )
+    fun sort() = path("M3,18h6v-2H3v2zM3,6v2h18V6H3zm0,7h12v-2H3v2z")
+
+    fun grid() = Icon { c, p ->
+        stroke(p, 1.5f)
+        c.drawRect(3f, 3f, 21f, 21f, p)
+        c.drawLine(9f, 3f, 9f, 21f, p); c.drawLine(15f, 3f, 15f, 21f, p)
+        c.drawLine(3f, 9f, 21f, 9f, p); c.drawLine(3f, 15f, 21f, 15f, p)
+    }
+
+    /** Æltegummi: blød klump. */
+    fun knead() = Icon { c, p ->
+        val blob = Path().apply {
+            moveTo(6f, 9f)
+            cubicTo(4f, 4f, 12f, 3f, 14f, 6f)
+            cubicTo(19f, 4f, 22f, 10f, 19f, 13f)
+            cubicTo(21f, 18f, 14f, 21f, 11f, 18f)
+            cubicTo(6f, 21f, 2f, 14f, 6f, 9f)
+            close()
+        }
+        p.color = 0xFF9E9E9E.toInt()
+        c.drawPath(blob, p)
+        stroke(p, 1.3f)
+        p.color = 0xFF2B2B2B.toInt()
+        c.drawPath(blob, p)
+        c.drawLine(9f, 10f, 12f, 12f, p)
+        c.drawLine(13f, 15f, 16f, 13f, p)
+    }
+
+    /** Grafitstift: tyk, helt sort stift. */
+    fun stick() = Icon { c, p ->
+        val rod = Path().apply { moveTo(7f, 2f); lineTo(17f, 2f); lineTo(17f, 17f); lineTo(12f, 22f); lineTo(7f, 17f); close() }
+        p.color = 0xFF3A3A3A.toInt()
+        c.drawPath(rod, p)
+        p.color = 0xFF8A8A8A.toInt()
+        c.drawRect(8.5f, 3f, 10f, 16f, p)
+    }
+
+    /** Kul: uregelmæssig sort stang. */
+    fun charcoal() = Icon { c, p ->
+        val rod = Path().apply {
+            moveTo(8f, 2.5f); lineTo(16.5f, 3.5f); lineTo(16f, 15f); lineTo(14f, 21.5f)
+            lineTo(9.5f, 20f); lineTo(7.5f, 14f); close()
+        }
+        p.color = 0xFF111111.toInt()
+        c.drawPath(rod, p)
+        p.color = 0x66111111
+        c.drawCircle(18.5f, 19f, 1f, p); c.drawCircle(6f, 21f, 0.8f, p); c.drawCircle(19f, 15.5f, 0.6f, p)
+    }
+
     fun eye() = path("M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zm0,-8c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z")
 
     fun eyeOff(): Icon {
@@ -238,6 +296,8 @@ class StrokePreview(context: Context) : View(context) {
         set(v) { field = v; render() }
     var tiltStrength = 0f
         set(v) { field = v; render() }
+    var media = 0
+        set(v) { field = v; render() }
     private var bmp: Bitmap? = null
     private val brush = PencilBrush()
 
@@ -252,7 +312,7 @@ class StrokePreview(context: Context) : View(context) {
             ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp?.recycle(); bmp = it }
         b.eraseColor(Color.WHITE)
         val c = Canvas(b)
-        val st = Stroke(ToolId.PENCIL, size, hardness, 0.5f, 42L, tiltStrength, 0.87f)
+        val st = Stroke(ToolId.PENCIL, size, hardness, 0.5f, 42L, tiltStrength, 0.87f, media = media)
         val n = 80
         val pad = size * 2 + 8
         for (i in 0..n) {

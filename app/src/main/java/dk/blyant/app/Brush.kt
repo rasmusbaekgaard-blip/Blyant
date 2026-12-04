@@ -21,6 +21,16 @@ object ToolId {
     const val ERASER = 1
     const val SMUDGE = 2
     const val LASSO = 3
+    const val KNEAD = 4
+    const val FILL = 5
+}
+
+/** Materialer for blyant-værktøjet. */
+object Media {
+    const val PENCIL = 0
+    const val STICK = 1
+    const val CHARCOAL = 2
+    val names = listOf("Blyant", "Grafitstift", "Kul")
 }
 
 /** Blyanthårdhed: hårde blyanter er lyse og kornede, bløde er mørke og fyldige. */
@@ -55,7 +65,8 @@ class Stroke(
     val tiltStart: Float = 0.87f,
     val sym: Int = 0,
     val axisX: Float = 0f,
-    val axisY: Float = 0f
+    val axisY: Float = 0f,
+    val media: Int = 0
 ) {
     var xs = FloatArray(128)
         private set
@@ -88,6 +99,27 @@ class Stroke(
 class PencilBrush {
     val graphite: Array<Paint> = Array(HARDNESSES.size) { i -> makeGraphite(HARDNESSES[i], i) }
     val eraser = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    val knead = Paint(Paint.ANTI_ALIAS_FLAG)
+    val dust = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF151515.toInt() }
+
+    /** Kul: groft, mørkt korn. */
+    val charcoal: Paint = run {
+        val n = 192
+        val rnd = Random(99)
+        val px = IntArray(n * n)
+        // klumpet korn: grov støj + fin støj
+        val coarse = FloatArray((n / 6 + 2) * (n / 6 + 2)) { rnd.nextFloat() }
+        val cw = n / 6 + 2
+        for (y in 0 until n) for (x in 0 until n) {
+            val c = coarse[(y / 6) * cw + (x / 6)]
+            val v = 0.55f * c + 0.45f * rnd.nextFloat()
+            val a = if (v < 0.28f) (v * 120).toInt() else (130 + v * 125).toInt()
+            px[y * n + x] = (a.coerceIn(0, 255) shl 24) or 0x111111
+        }
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BitmapShader(Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
+    }
 
     private fun makeGraphite(h: Hardness, i: Int): Paint {
         val n = 128
@@ -131,17 +163,23 @@ class StrokePainter(
         if (s.tiltStrength <= 0f) 0f
         else ((t - s.tiltStart) / 0.5f).coerceIn(0f, 1f) * s.tiltStrength
 
+    private val mediaMul = when (s.media) {
+        Media.STICK -> 2.2f
+        Media.CHARCOAL -> 1.7f
+        else -> 1f
+    }
+
     private fun radius(p: Float): Float = when (s.tool) {
         ToolId.ERASER -> s.size * (0.75f + 0.25f * p)
-        ToolId.SMUDGE -> s.size * (0.6f + 0.4f * p)
-        else -> s.size * hard.sizeMul * (0.35f + 0.65f * p)
+        ToolId.SMUDGE, ToolId.KNEAD -> s.size * (0.6f + 0.4f * p)
+        else -> s.size * hard.sizeMul * mediaMul * (0.35f + 0.65f * p)
     }
 
     private fun spacing(p: Float): Float {
         val f = when (s.tool) {
-            ToolId.ERASER -> 0.25f
+            ToolId.ERASER, ToolId.KNEAD -> 0.25f
             ToolId.SMUDGE -> 0.15f
-            else -> 0.3f
+            else -> if (s.media == Media.STICK) 0.2f else 0.3f
         }
         return max(0.5f, radius(p) * f)
     }
@@ -181,19 +219,58 @@ class StrokePainter(
     }
 
     private fun one(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
-        if (s.tool == ToolId.ERASER) c.drawCircle(x, y, radius(p), brush.eraser)
-        else pencil(c, x, y, p, tilt, orient)
+        when (s.tool) {
+            ToolId.ERASER -> {
+                // strength > 0.5 = trykfølsomt viskelæder
+                brush.eraser.alpha = if (s.strength > 0.5f) (30 + 225 * p).toInt().coerceIn(0, 255) else 255
+                c.drawCircle(x, y, radius(p), brush.eraser)
+            }
+            ToolId.KNEAD -> knead(c, x, y, p)
+            else -> pencil(c, x, y, p, tilt, orient)
+        }
+    }
+
+    /** Æltegummi: løfter grafitten gradvist (blød hvid kant). */
+    private fun knead(c: Canvas, x: Float, y: Float, p: Float) {
+        val r = max(radius(p), 1f)
+        val white = Color.WHITE
+        brush.knead.shader = RadialGradient(
+            x, y, r, intArrayOf(white, white, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP
+        )
+        brush.knead.alpha = ((6 + 40 * p) * (0.3f + 1.4f * s.strength)).toInt().coerceIn(1, 255)
+        c.drawCircle(x, y, r, brush.knead)
     }
 
     private fun pencil(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
         val r = radius(p)
         val ta = tiltAmount(tilt)
-        val paint = brush.graphite[hardIdx]
+        val paint = if (s.media == Media.CHARCOAL) brush.charcoal else brush.graphite[hardIdx]
         var a = hard.alphaMin + (hard.alphaMax - hard.alphaMin) * p
+        a *= when (s.media) {
+            Media.CHARCOAL -> 1.5f
+            Media.STICK -> 0.75f
+            else -> 1f
+        }
         a *= (1f - 0.55f * ta)
         paint.alpha = a.toInt().coerceIn(0, 255)
-        val cx = x + (rnd.nextFloat() - 0.5f) * r * 0.35f
-        val cy = y + (rnd.nextFloat() - 0.5f) * r * 0.35f
+        val jit = when (s.media) {
+            Media.CHARCOAL -> 0.6f
+            Media.STICK -> 0.15f
+            else -> 0.35f
+        }
+        val cx = x + (rnd.nextFloat() - 0.5f) * r * jit
+        val cy = y + (rnd.nextFloat() - 0.5f) * r * jit
+        if (s.media == Media.CHARCOAL && rnd.nextFloat() < 0.35f) {
+            // kulstøv omkring stregen
+            repeat(1 + rnd.nextInt(3)) {
+                brush.dust.alpha = (20 + rnd.nextInt(60))
+                c.drawCircle(
+                    x + (rnd.nextFloat() - 0.5f) * r * 3.6f,
+                    y + (rnd.nextFloat() - 0.5f) * r * 3.6f,
+                    0.6f + rnd.nextFloat() * 1.2f, brush.dust
+                )
+            }
+        }
         if (ta < 0.05f) {
             c.drawCircle(cx, cy, r, paint)
         } else {

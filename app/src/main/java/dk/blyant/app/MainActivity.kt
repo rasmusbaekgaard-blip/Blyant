@@ -71,6 +71,8 @@ class MainActivity : BaseExportActivity() {
     private lateinit var btnEraser: ToolBtn
     private lateinit var btnSmudge: ToolBtn
     private lateinit var btnLasso: ToolBtn
+    private lateinit var btnKnead: ToolBtn
+    private lateinit var btnFill: ToolBtn
     private lateinit var btnLayer: ToolBtn
     private lateinit var btnSketch: ToolBtn
     private lateinit var btnHelpers: ToolBtn
@@ -255,11 +257,20 @@ class MainActivity : BaseExportActivity() {
         btnSmudge = btn(Icons.smudge(), "Udtvær") {
             if (drawing.tool == ToolId.SMUDGE) showSmudgePanel() else selectTool(ToolId.SMUDGE)
         }
+        btnKnead = btn(Icons.knead(), "Æltegummi") {
+            if (drawing.tool == ToolId.KNEAD) showKneadPanel() else selectTool(ToolId.KNEAD)
+        }
+        btnFill = btn(Icons.fill(), "Tone") {
+            if (drawing.tool == ToolId.FILL) showFillPanel() else {
+                selectTool(ToolId.FILL)
+                toast("Tryk inde i et lukket område for at lægge tone")
+            }
+        }
         btnLasso = btn(Icons.lasso(), "Markér") {
             selectTool(ToolId.LASSO)
             if (!drawing.hasSelection) toast("Tegn en ring om det, du vil flytte")
         }
-        bar.addView(group(btnPencil, btnTip, btnEraser, btnSmudge, btnLasso))
+        bar.addView(group(btnPencil, btnTip, btnEraser, btnKnead, btnSmudge, btnFill, btnLasso))
 
         // Lag
         btnLayer = btn(Icons.layers(), "Lag: Rent") { toggleLayer() }
@@ -296,6 +307,8 @@ class MainActivity : BaseExportActivity() {
             selectionBar.visibility = if (active) View.VISIBLE else View.GONE
             updateButtons()
         }
+        drawing.onMessage = { toast(it) }
+        drawing.onLayersChanged = { updateButtons() }
         drawing.onQuickMenu = { x, y -> if (quickMenu != null) closeQuickMenu() else showQuickMenu(x, y) }
         col.addView(toolbars)
         col.addView(drawing, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -342,9 +355,11 @@ class MainActivity : BaseExportActivity() {
         drawing.onlyStylus = prefs.onlyStylus
         drawing.debug = prefs.debug
         drawing.shapesEnabled = prefs.shapes
-        drawing.sketchVisible = prefs.sketchVisible
-        drawing.sketchOpacity = prefs.sketchOpacity
-        drawing.sketchBlue = prefs.sketchBlue
+        drawing.media = prefs.media
+        drawing.eraserPressure = prefs.eraserPressure
+        drawing.kneadSize = prefs.kneadSize
+        drawing.kneadStrength = prefs.kneadStrength
+        drawing.fillTone = prefs.fillTone
         drawing.texture = prefs.texture
         drawing.hoverMenuEnabled = prefs.hoverMenu
         selectTool(drawing.tool)
@@ -361,12 +376,16 @@ class MainActivity : BaseExportActivity() {
         btnSmudge.selectedState = drawing.tool == ToolId.SMUDGE
         btnLasso.selectedState = drawing.tool == ToolId.LASSO
         refreshTip()
-        val sketch = drawing.activeLayer == DrawingView.SKETCH
-        btnLayer.label = if (sketch) "Lag: Skitse" else "Lag: Rent"
-        btnLayer.selectedState = sketch
+        val al = drawing.activeLayer
+        btnLayer.label = "Lag: " + (al?.name ?: "–").take(10)
+        btnLayer.selectedState = al?.isSketch == true
         btnSketch.icon = if (drawing.sketchVisible) Icons.eye() else Icons.eyeOff()
         btnSketch.label = if (drawing.sketchVisible) "Skitse vist" else "Skitse skjult"
-        btnHelpers.selectedState = drawing.rulerVisible || drawing.symmetry != 0 || drawing.perspective != 0
+        btnSketch.isEnabled = drawing.hasSketchLayer
+        btnKnead.selectedState = drawing.tool == ToolId.KNEAD
+        btnFill.selectedState = drawing.tool == ToolId.FILL
+        btnHelpers.selectedState = drawing.rulerVisible || drawing.symmetry != 0 || drawing.perspective != 0 ||
+            drawing.gridDivisions != 0 || drawing.flipped
         btnPaper.label = Paper.names[drawing.paper]
         btnRef.selectedState = refWindow != null
         btnUndo.isEnabled = drawing.canUndo
@@ -379,8 +398,13 @@ class MainActivity : BaseExportActivity() {
 
     private fun refreshTip() {
         val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
-        btnTip.icon = Icons.tip(TIP_GRAYS[h])
-        btnTip.label = "${HARDNESSES[h].name} · ${drawing.pencilSize.roundToInt()}"
+        btnTip.icon = when (drawing.media) {
+            Media.STICK -> Icons.stick()
+            Media.CHARCOAL -> Icons.charcoal()
+            else -> Icons.tip(TIP_GRAYS[h])
+        }
+        val nm = if (drawing.media == Media.CHARCOAL) "Kul" else HARDNESSES[h].name
+        btnTip.label = "$nm · ${drawing.pencilSize.roundToInt()}"
     }
 
     private fun tiltLabel(v: Float): String =
@@ -427,10 +451,24 @@ class MainActivity : BaseExportActivity() {
                 hardness = drawing.hardness
                 size = drawing.pencilSize
                 tiltStrength = drawing.tiltStrength
+                media = drawing.media
                 background = GradientDrawable().apply {
                     cornerRadius = 8 * density; setColor(Color.WHITE); setStroke(dp(1), 0xFFE0E0E0.toInt())
                 }
             }
+            col.addView(sectionTitle("Materiale"))
+            val mChips = ArrayList<ToolBtn>()
+            val mIcons = listOf(Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
+            Media.names.forEachIndexed { i, n ->
+                mChips.add(chip(mIcons[i], n, drawing.media == i) {
+                    drawing.media = i
+                    prefs.media = i
+                    mChips.forEachIndexed { k, b -> b.selectedState = k == i }
+                    preview.media = i
+                    refreshTip()
+                })
+            }
+            col.addView(chipRow(*mChips.toTypedArray()))
             col.addView(sectionTitle("Hårdhed"))
             val chips = ArrayList<ToolBtn>()
             val row = chipRow()
@@ -475,7 +513,10 @@ class MainActivity : BaseExportActivity() {
             col.addView(chipRow(*slider("Størrelse", 8f, 150f, drawing.eraserSize, { "%.0f".format(it) }) {
                 drawing.eraserSize = it; prefs.eraserSize = it
             }.toTypedArray()))
-            col.addView(hint("Tip: pennens sideknap kan også bruges som viskelæder (Indstillinger)."))
+            col.addView(switch("Trykfølsomt (let tryk visker lidt)", drawing.eraserPressure) {
+                drawing.eraserPressure = it; prefs.eraserPressure = it
+            })
+            col.addView(hint("Æltegummiet ved siden af løfter grafitten blødt i stedet for at fjerne den."))
         }
     }
 
@@ -490,40 +531,68 @@ class MainActivity : BaseExportActivity() {
         }
     }
 
+    private fun showKneadPanel() {
+        showPanel(btnKnead, "Æltegummi") { col ->
+            col.addView(hint("Løfter grafitten gradvist – godt til lys og bløde overgange."))
+            col.addView(chipRow(*slider("Størrelse", 8f, 150f, drawing.kneadSize, { "%.0f".format(it) }) {
+                drawing.kneadSize = it; prefs.kneadSize = it
+            }.toTypedArray()))
+            col.addView(chipRow(*slider("Styrke", 0.05f, 1f, drawing.kneadStrength, { "${(it * 100).roundToInt()} %" }) {
+                drawing.kneadStrength = it; prefs.kneadStrength = it
+            }.toTypedArray()))
+        }
+    }
+
+    private fun showFillPanel() {
+        showPanel(btnFill, "Toneflade") { col ->
+            col.addView(hint("Tryk inde i et lukket område. Tonen bruger blyantens hårdhed (${HARDNESSES[drawing.hardness.coerceIn(0, 4)].name})."))
+            col.addView(chipRow(*slider("Tone", 0.05f, 1f, drawing.fillTone, { "${(it * 100).roundToInt()} %" }) {
+                drawing.fillTone = it; prefs.fillTone = it
+            }.toTypedArray()))
+        }
+    }
+
     private fun showLayerPanel() {
         showPanel(btnLayer, "Lag") { col ->
-            col.addView(sectionTitle("Tegn på"))
-            lateinit var ink: ToolBtn
-            lateinit var sk: ToolBtn
-            ink = chip(Icons.pencil(), "Rent lag", drawing.activeLayer == DrawingView.INK) {
-                drawing.activeLayer = DrawingView.INK
-                ink.selectedState = true; sk.selectedState = false
-                updateButtons()
+            col.addView(hint("Øverst i listen ligger øverst på papiret. Tryk på et navn for at tegne på laget."))
+            // Øverste lag først i listen
+            for (l in drawing.layerMetas.reversed()) {
+                val active = l.id == drawing.activeLayerId
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(2), dp(4), dp(2))
+                    background = if (active) GradientDrawable().apply {
+                        cornerRadius = 10 * density; setColor(0xFFD6E4F5.toInt())
+                    } else null
+                }
+                row.addView(btn(if (l.visible) Icons.eye() else Icons.eyeOff(), if (l.visible) "Vist" else "Skjult") {
+                    drawing.updateLayer(l.id) { it.visible = !it.visible }
+                    showLayerPanel()
+                })
+                row.addView(btn(if (l.locked) Icons.lock() else Icons.unlock(), if (l.locked) "Låst" else "Åben") {
+                    drawing.updateLayer(l.id) { it.locked = !it.locked }
+                    showLayerPanel()
+                })
+                row.addView(TextView(this).apply {
+                    text = l.name + (if (l.isSketch) "  (blå)" else "") + "   ${(l.opacity * 100).roundToInt()} %"
+                    textSize = 16f
+                    setTextColor(0xFF111111.toInt())
+                    if (active) setTypeface(typeface, Typeface.BOLD)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    setOnClickListener { drawing.setActiveLayer(l.id); updateButtons(); showLayerPanel() }
+                }, LinearLayout.LayoutParams(dp(220), LinearLayout.LayoutParams.WRAP_CONTENT))
+                val moreBtn = btn(Icons.more(), "Mere") {}
+                moreBtn.setOnClickListener { v -> showLayerMenu(v, l) }
+                row.addView(moreBtn)
+                col.addView(row)
             }
-            sk = chip(Icons.layers(), "Skitselag", drawing.activeLayer == DrawingView.SKETCH) {
-                drawing.activeLayer = DrawingView.SKETCH
-                if (!drawing.sketchVisible) { drawing.sketchVisible = true; prefs.sketchVisible = true }
-                ink.selectedState = false; sk.selectedState = true
-                updateButtons()
-            }
-            col.addView(chipRow(ink, sk))
-            col.addView(hint("Et tryk på Lag-knappen skifter mellem lagene. Hold den inde for dette panel."))
-
-            col.addView(sectionTitle("Skitselag"))
-            col.addView(switch("Vis skitselag", drawing.sketchVisible) {
-                drawing.sketchVisible = it; prefs.sketchVisible = it; updateButtons()
-            })
-            col.addView(switch("Vis skitsen i blå", drawing.sketchBlue) {
-                drawing.sketchBlue = it; prefs.sketchBlue = it
-            })
-            col.addView(chipRow(*slider("Synlighed", 0.1f, 1f, drawing.sketchOpacity, { "${(it * 100).roundToInt()} %" }) {
-                drawing.sketchOpacity = it; prefs.sketchOpacity = it
-            }.toTypedArray()))
             col.addView(chipRow(
-                btn(Icons.trash(), "Ryd skitse") { drawing.clearLayer(DrawingView.SKETCH) },
-                btn(Icons.trash(), "Ryd rent lag") { drawing.clearLayer(DrawingView.INK) }
+                btn(Icons.add(), "Nyt lag") {
+                    if (drawing.addLayer() == null) toast("Højst ${DrawingView.MAX_LAYERS} lag")
+                    showLayerPanel()
+                }
             ))
-
             col.addView(sectionTitle("Underlag (foto eller PDF-side)"))
             if (drawing.hasUnderlay) {
                 col.addView(chipRow(*slider("Styrke", 0.05f, 1f, drawing.underAlpha, { "${(it * 100).roundToInt()} %" }) {
@@ -535,6 +604,55 @@ class MainActivity : BaseExportActivity() {
                 btn(Icons.trash(), "Fjern underlag") { drawing.removeUnderlay() }
             ))
         }
+    }
+
+    private fun showLayerMenu(anchor: View, l: LayerMeta) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 0, 0, "Omdøb")
+        menu.menu.add(0, 1, 1, "Synlighed …")
+        menu.menu.add(0, 2, 2, if (l.isSketch) "Vis som almindeligt lag" else "Vis som blå skitse")
+        menu.menu.add(0, 3, 3, "Flyt op")
+        menu.menu.add(0, 4, 4, "Flyt ned")
+        menu.menu.add(0, 5, 5, "Duplikér")
+        menu.menu.add(0, 6, 6, "Ryd")
+        menu.menu.add(0, 7, 7, "Slet lag")
+        menu.setOnMenuItemClickListener {
+            when (it.itemId) {
+                0 -> {
+                    val input = android.widget.EditText(this).apply { setText(l.name); setSingleLine() }
+                    AlertDialog.Builder(this).setTitle("Omdøb lag")
+                        .setView(LinearLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(input) })
+                        .setNegativeButton("Annullér", null)
+                        .setPositiveButton("Gem") { _, _ ->
+                            drawing.updateLayer(l.id) { m -> m.name = input.text.toString().trim().ifEmpty { m.name } }
+                            updateButtons(); showLayerPanel()
+                        }.show()
+                }
+                1 -> {
+                    val col = dialogColumn()
+                    col.addView(row(slider("Synlighed", 0.05f, 1f, l.opacity, { v -> "${(v * 100).roundToInt()} %" }) { v ->
+                        drawing.updateLayer(l.id) { m -> m.opacity = v }
+                    }))
+                    showDialog("Synlighed: ${l.name}", col)
+                }
+                2 -> drawing.updateLayer(l.id) { m -> m.tint = if (m.isSketch) 0 else 1 }
+                3 -> drawing.moveLayer(l.id, 1)
+                4 -> drawing.moveLayer(l.id, -1)
+                5 -> if (drawing.duplicateLayer(l.id) == null) toast("Højst ${DrawingView.MAX_LAYERS} lag")
+                6 -> drawing.clearLayer(l.id)
+                7 -> AlertDialog.Builder(this).setTitle("Slet laget \"${l.name}\"?")
+                    .setMessage("Laget og dets fortrydhistorik slettes.")
+                    .setNegativeButton("Annullér", null)
+                    .setPositiveButton("Slet") { _, _ ->
+                        if (!drawing.deleteLayer(l.id)) toast("En side skal have mindst ét lag")
+                        updateButtons(); showLayerPanel()
+                    }.show()
+            }
+            updateButtons()
+            if (it.itemId in 2..6) showLayerPanel()
+            true
+        }
+        menu.show()
     }
 
     private fun showHelpersPanel() {
@@ -576,11 +694,30 @@ class MainActivity : BaseExportActivity() {
             col.addView(chipRow(*pChips.toTypedArray()))
             col.addView(hint("Flyt de orange forsvindingspunkter med en finger."))
 
+            col.addView(sectionTitle("Proportionsgitter (kommer ikke med ved eksport)"))
+            val gChips = ArrayList<ToolBtn>()
+            listOf(0 to "Fra", 3 to "3 × 3", 4 to "4 × 4", 8 to "8 × 8").forEachIndexed { i, (v, t) ->
+                gChips.add(chip(Icons.grid(), t, drawing.gridDivisions == v) {
+                    drawing.gridDivisions = v
+                    gChips.forEachIndexed { k, b -> b.selectedState = k == i }
+                    updateButtons()
+                })
+            }
+            col.addView(chipRow(*gChips.toTypedArray()))
+
             col.addView(sectionTitle("Visning"))
+            lateinit var flip: ToolBtn
+            flip = chip(Icons.flip(), "Spejlvend", drawing.flipped) {
+                drawing.toggleFlip()
+                flip.selectedState = drawing.flipped
+                updateButtons()
+            }
             col.addView(chipRow(
-                btn(Icons.fitView(), "Tilpas") { drawing.fitToView() },
+                flip,
+                btn(Icons.fitView(), "Tilpas / ret op") { drawing.fitToView() },
                 btn(Icons.fullscreen(), "Fuld skærm") { panel?.dismiss(); setFullscreen(true) }
             ))
+            col.addView(hint("Drej lærredet med to fingre. Det klikker på plads ved 0°, 90°, 180° og 270°."))
         }
     }
 
@@ -669,19 +806,21 @@ class MainActivity : BaseExportActivity() {
             ToolId.SMUDGE -> Icons.smudge() to "Udtv $size"
             else -> {
                 val h = (f[1].toIntOrNull() ?: 1).coerceIn(0, HARDNESSES.size - 1)
-                Icons.tip(TIP_GRAYS[h]) to "${HARDNESSES[h].name} · $size"
+                val med = f.getOrNull(4)?.toIntOrNull() ?: 0
+                val ic = when (med) { Media.STICK -> Icons.stick(); Media.CHARCOAL -> Icons.charcoal(); else -> Icons.tip(TIP_GRAYS[h]) }
+                ic to "${if (med == Media.CHARCOAL) "Kul" else HARDNESSES[h].name} · $size"
             }
         }
     }
 
     private fun saveFav(i: Int) {
-        val t = if (drawing.tool == ToolId.LASSO) ToolId.PENCIL else drawing.tool
+        val t = if (drawing.tool == ToolId.LASSO || drawing.tool == ToolId.FILL || drawing.tool == ToolId.KNEAD) ToolId.PENCIL else drawing.tool
         val size = when (t) {
             ToolId.ERASER -> drawing.eraserSize
             ToolId.SMUDGE -> drawing.smudgeSize
             else -> drawing.pencilSize
         }
-        prefs.setFav(i, "$t;${drawing.hardness};$size;${drawing.tiltStrength}")
+        prefs.setFav(i, "$t;${drawing.hardness};$size;${drawing.tiltStrength};${drawing.media}")
         toast("Favorit ${i + 1} gemt")
     }
 
@@ -699,6 +838,7 @@ class MainActivity : BaseExportActivity() {
                 drawing.hardness = h; prefs.hardness = h
                 drawing.pencilSize = size; prefs.pencilSize = size
                 f.getOrNull(3)?.toFloatOrNull()?.let { drawing.tiltStrength = it; prefs.tiltStrength = it }
+                f.getOrNull(4)?.toIntOrNull()?.let { drawing.media = it; prefs.media = it }
             }
         }
         selectTool(t)
@@ -721,11 +861,13 @@ class MainActivity : BaseExportActivity() {
             RadialItem("Spids", Icons.tip(TIP_GRAYS[h])) { selectTool(ToolId.PENCIL); showTipPanel() },
             RadialItem("Viskelæder", Icons.eraser()) { selectTool(ToolId.ERASER) },
             RadialItem("Udtvær", Icons.smudge()) { selectTool(ToolId.SMUDGE) },
+            RadialItem("Æltegummi", Icons.knead()) { selectTool(ToolId.KNEAD) },
+            RadialItem("Tone", Icons.fill()) { selectTool(ToolId.FILL) },
             RadialItem("Markér", Icons.lasso()) { selectTool(ToolId.LASSO) },
             RadialItem("Fortryd", Icons.undo()) { drawing.undo() },
             RadialItem("Gendan", Icons.redo()) { drawing.redo() },
             RadialItem("Ryd lag", Icons.trash()) { drawing.clearLayer(); toast("Ryddet – kan fortrydes") },
-            RadialItem(if (drawing.activeLayer == DrawingView.SKETCH) "→ Rent" else "→ Skitse", Icons.layers()) { toggleLayer() },
+            RadialItem("Skift lag", Icons.layers()) { toggleLayer() },
             RadialItem(if (drawing.sketchVisible) "Skjul skitse" else "Vis skitse",
                 if (drawing.sketchVisible) Icons.eyeOff() else Icons.eye()) { toggleSketchVisible() },
             RadialItem("Favorit 1", favVisual(prefs.getFav(0)).first) { applyFav(0) }
@@ -828,13 +970,13 @@ class MainActivity : BaseExportActivity() {
     // ---------- Små skift ----------
 
     private fun confirmClear() {
-        val sketch = drawing.activeLayer == DrawingView.SKETCH
+        val name = drawing.activeLayer?.name ?: "laget"
         PopupMenu(this, btnRedo).apply {
-            menu.add(0, 0, 0, if (sketch) "Ryd skitselaget" else "Ryd det rene lag")
-            menu.add(0, 1, 1, "Ryd begge lag")
+            menu.add(0, 0, 0, "Ryd laget \"$name\"")
+            menu.add(0, 1, 1, "Ryd alle lag")
             setOnMenuItemClickListener {
                 if (it.itemId == 0) drawing.clearLayer()
-                else { drawing.clearLayer(DrawingView.SKETCH); drawing.clearLayer(DrawingView.INK) }
+                else drawing.clearAllLayers()
                 toast("Ryddet – kan fortrydes")
                 true
             }
@@ -843,20 +985,17 @@ class MainActivity : BaseExportActivity() {
     }
 
     private fun toggleLayer() {
-        drawing.activeLayer = if (drawing.activeLayer == DrawingView.INK) DrawingView.SKETCH else DrawingView.INK
-        if (drawing.activeLayer == DrawingView.SKETCH && !drawing.sketchVisible) {
-            drawing.sketchVisible = true; prefs.sketchVisible = true
-        }
-        toast(if (drawing.activeLayer == DrawingView.SKETCH) "Tegner på skitselaget" else "Tegner på det rene lag")
+        val l = drawing.cycleActiveLayer() ?: return
+        toast("Tegner på \"${l.name}\"")
         updateButtons()
     }
 
     private fun toggleSketchVisible() {
-        drawing.sketchVisible = !drawing.sketchVisible
-        prefs.sketchVisible = drawing.sketchVisible
-        if (!drawing.sketchVisible && drawing.activeLayer == DrawingView.SKETCH) {
-            drawing.activeLayer = DrawingView.INK
+        if (!drawing.hasSketchLayer) {
+            toast("Siden har intet skitselag")
+            return
         }
+        drawing.toggleSketchLayers()
         updateButtons()
     }
 
@@ -902,16 +1041,17 @@ class MainActivity : BaseExportActivity() {
         return w to h
     }
 
-    private fun newNotebook() {
+    private fun newNotebook(folder: String = "") {
         savePage()
         val (w, h) = pageSize()
         val m = store.create(w, h, prefs.defaultPaper)
+        m.folder = folder
         nb = m
         pageIndex = 0
         loadToken++
         prefs.currentId = m.id
         m.pages[0].tone = prefs.defaultTone
-        drawing.setBlankPage(w, h, m.pages[0].paper, m.pages[0].tone)
+        drawing.setBlankPage(w, h, m.pages[0])
         updateButtons()
     }
 
@@ -928,16 +1068,16 @@ class MainActivity : BaseExportActivity() {
         val p = m.pages[pageIndex]
         val token = ++loadToken
         val id = m.id; val w = m.width; val h = m.height
-        val pid = p.id; val hasUnder = p.hasUnder; val paper = p.paper; val ua = p.underAlpha; val tone = p.tone
+        val pc = p.copy()
         drawing.locked = true
         updateButtons()
         io.execute {
-            val pb = store.loadPage(id, w, h, pid, hasUnder, withHistory = true)
+            val pb = store.loadPage(id, w, h, pc, withHistory = true)
             runOnUiThread {
                 if (token != loadToken) {
                     pb.recycle()
                 } else {
-                    drawing.setPage(pb, paper, ua, tone)
+                    drawing.setPage(pb, pc)
                     updateButtons()
                 }
             }
@@ -952,6 +1092,7 @@ class MainActivity : BaseExportActivity() {
         p.paper = drawing.paper
         p.underAlpha = drawing.underAlpha
         p.tone = drawing.tone
+        p.layers = snap.layerMetas.map { it.copy() }.toMutableList()
         if (snap.underState == 1) p.hasUnder = true
         if (snap.underState == 2) p.hasUnder = false
         val copy = m.copy()
@@ -978,11 +1119,14 @@ class MainActivity : BaseExportActivity() {
     private fun addPageAfter() {
         val m = nb ?: return
         savePage()
-        val p = PageMeta(store.newPageId(), drawing.paper, false, 0.5f, drawing.tone)
+        val p = PageMeta(
+            store.newPageId(), drawing.paper, false, 0.5f, drawing.tone,
+            drawing.layerMetas.map { LayerMeta(it.id, it.name, true, false, it.opacity, it.tint) }.toMutableList()
+        )
         m.pages.add(pageIndex + 1, p)
         pageIndex++
         loadToken++
-        drawing.setBlankPage(m.width, m.height, p.paper, p.tone)
+        drawing.setBlankPage(m.width, m.height, p)
         val copy = m.copy()
         io.execute { store.writeMeta(copy) }
         updateButtons()
@@ -1218,7 +1362,7 @@ class MainActivity : BaseExportActivity() {
                 val cur = nb?.id
                 if (cur != null && cur in deleted) drawing.dirty = false
                 when {
-                    data?.getBooleanExtra("new", false) == true -> newNotebook()
+                    data?.getBooleanExtra("new", false) == true -> newNotebook(data.getStringExtra("folder") ?: "")
                     open != null -> io.execute {
                         val m = store.read(open)
                         runOnUiThread { if (m != null) openNotebook(m, 0) else newNotebook() }
@@ -1284,8 +1428,7 @@ class MainActivity : BaseExportActivity() {
     // =====================================================================
 
     private fun renderOpts() = RenderOpts(
-        prefs.exportBackground, prefs.exportUnder, prefs.exportSketch, prefs.exportCrop,
-        drawing.sketchOpacity, drawing.sketchBlue
+        prefs.exportBackground, prefs.exportUnder, prefs.exportSketch, prefs.exportCrop
     )
 
     private fun notebookName(): String {

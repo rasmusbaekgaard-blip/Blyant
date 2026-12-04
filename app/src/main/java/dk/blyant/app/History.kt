@@ -28,6 +28,75 @@ class TransformAction(
     val delete: Boolean
 ) : Action()
 
+/** Toneflade: fyld det sammenhængende lyse område omkring (x, y) med grafit. */
+class FillAction(
+    val layer: Int,
+    val x: Float,
+    val y: Float,
+    val hardness: Int,
+    val tone: Float
+) : Action()
+
+object Fill {
+    private fun lum(c: Int) = (((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)) / 10
+
+    fun apply(layer: Bitmap, c: Canvas, a: FillAction, brush: PencilBrush) {
+        val w = layer.width
+        val h = layer.height
+        val x0 = a.x.toInt()
+        val y0 = a.y.toInt()
+        if (x0 !in 0 until w || y0 !in 0 until h) return
+        val px = IntArray(w * h)
+        layer.getPixels(px, 0, w, 0, 0, w, h)
+        val seed = lum(px[y0 * w + x0])
+        val tol = 40
+        val mask = ByteArray(w * h)
+        fun match(i: Int) = mask[i].toInt() == 0 && kotlin.math.abs(lum(px[i]) - seed) <= tol
+        var stack = IntArray(4096)
+        var sp = 0
+        fun push(v: Int) {
+            if (sp == stack.size) stack = stack.copyOf(stack.size * 2)
+            stack[sp++] = v
+        }
+        push(y0 * w + x0)
+        while (sp > 0) {
+            val idx = stack[--sp]
+            val y = idx / w
+            var lx = idx % w
+            if (!match(y * w + lx)) continue
+            while (lx > 0 && match(y * w + lx - 1)) lx--
+            var rx = idx % w
+            while (rx < w - 1 && match(y * w + rx + 1)) rx++
+            for (x in lx..rx) mask[y * w + x] = 1
+            for (ny in intArrayOf(y - 1, y + 1)) {
+                if (ny !in 0 until h) continue
+                var inSpan = false
+                for (x in lx..rx) {
+                    val m = match(ny * w + x)
+                    if (m && !inSpan) push(ny * w + x)
+                    inSpan = m
+                }
+            }
+        }
+        // Udvid én pixel, så tonen når helt ind til stregerne
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8)
+        val rb = bmp.rowBytes
+        val out = ByteArray(rb * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            val on = mask[i].toInt() == 1 ||
+                (x > 0 && mask[i - 1].toInt() == 1) || (x < w - 1 && mask[i + 1].toInt() == 1) ||
+                (y > 0 && mask[i - w].toInt() == 1) || (y < h - 1 && mask[i + w].toInt() == 1)
+            if (on) out[y * rb + x] = 0xFF.toByte()
+        }
+        bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(out))
+        val paint = android.graphics.Paint(brush.graphite[a.hardness.coerceIn(0, HARDNESSES.size - 1)])
+        paint.alpha = (12 + a.tone * 200).toInt().coerceIn(0, 255)
+        c.drawBitmap(bmp, 0f, 0f, paint)
+        bmp.recycle()
+    }
+}
+
 object Transforms {
     private val multiply = Paper.multiplyPaint()
 
@@ -83,7 +152,7 @@ object Transforms {
 }
 
 object History {
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     fun write(out: OutputStream, actions: List<Action>) {
         val d = DataOutputStream(out.buffered())
@@ -99,6 +168,7 @@ object History {
                     d.writeFloat(s.strength); d.writeLong(s.seed)
                     d.writeFloat(s.tiltStrength); d.writeFloat(s.tiltStart)
                     d.writeInt(s.sym); d.writeFloat(s.axisX); d.writeFloat(s.axisY)
+                    d.writeInt(s.media)
                     d.writeInt(s.count)
                     for (i in 0 until s.count) {
                         d.writeFloat(s.xs[i]); d.writeFloat(s.ys[i]); d.writeFloat(s.ps[i])
@@ -118,6 +188,12 @@ object History {
                     d.writeBoolean(a.copy)
                     d.writeBoolean(a.delete)
                 }
+                is FillAction -> {
+                    d.writeByte(3)
+                    d.writeInt(a.layer)
+                    d.writeFloat(a.x); d.writeFloat(a.y)
+                    d.writeInt(a.hardness); d.writeFloat(a.tone)
+                }
             }
         }
         d.flush()
@@ -125,7 +201,8 @@ object History {
 
     fun read(input: InputStream): List<Action> {
         val d = DataInputStream(input.buffered())
-        if (d.readInt() != VERSION) return emptyList()
+        val version = d.readInt()
+        if (version !in 1..VERSION) return emptyList()
         val n = d.readInt()
         val list = ArrayList<Action>(n)
         repeat(n) {
@@ -136,7 +213,8 @@ object History {
                         tool = d.readInt(), size = d.readFloat(), hardness = d.readInt(),
                         strength = d.readFloat(), seed = d.readLong(),
                         tiltStrength = d.readFloat(), tiltStart = d.readFloat(),
-                        sym = d.readInt(), axisX = d.readFloat(), axisY = d.readFloat()
+                        sym = d.readInt(), axisX = d.readFloat(), axisY = d.readFloat(),
+                        media = if (version >= 2) d.readInt() else 0
                     )
                     val c = d.readInt()
                     repeat(c) {
@@ -152,6 +230,7 @@ object History {
                     val m = FloatArray(9) { d.readFloat() }
                     list.add(TransformAction(layer, path, m, d.readBoolean(), d.readBoolean()))
                 }
+                3 -> list.add(FillAction(d.readInt(), d.readFloat(), d.readFloat(), d.readInt(), d.readFloat()))
                 else -> return list
             }
         }
