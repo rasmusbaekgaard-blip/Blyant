@@ -28,8 +28,8 @@ class RadialMenu(
 
     private val d = resources.displayMetrics.density
     private val main = Handler(Looper.getMainLooper())
-    private val outer = 165f * d
-    private val inner = 46f * d
+    private val outer = 215f * d
+    private val inner = 48f * d
     private var hovered = -1
 
     private val dim = Paint().apply { color = 0x22000000 }
@@ -64,22 +64,43 @@ class RadialMenu(
             c.drawPath(p, if (i == hovered) sliceHot else slice)
             c.drawPath(p, border)
             val mid = Math.toRadians((start + sweep / 2).toDouble())
-            val r = (outer + inner) / 2
-            val tx = cx + r * cos(mid).toFloat()
-            val my = cy + r * sin(mid).toFloat()
+            val ring = outer - inner
+            // Ikon tættest på midten, tekst ude i den bredeste del af feltet
+            val ri = inner + ring * 0.32f
+            val rl = inner + ring * 0.72f
+            val ix = cx + ri * cos(mid).toFloat()
+            val iy = cy + ri * sin(mid).toFloat()
+            val lx = cx + rl * cos(mid).toFloat()
+            val ly = cy + rl * sin(mid).toFloat()
             val ic = items[i].icon
             if (ic != null) {
                 val s = (24 * d).toInt()
                 ic.color = if (i == hovered) 0xFF1F4F85.toInt() else 0xFF2B2B2B.toInt()
-                ic.setBounds((tx - s / 2).toInt(), (my - s + 2 * d).toInt(), (tx + s / 2).toInt(), (my + 2 * d).toInt())
+                ic.setBounds((ix - s / 2).toInt(), (iy - s / 2).toInt(), (ix + s / 2).toInt(), (iy + s / 2).toInt())
                 ic.draw(c)
-                c.drawText(items[i].label, tx, my + text.textSize + 4 * d, text)
-            } else {
-                c.drawText(items[i].label, tx, my + text.textSize / 3, text)
             }
+            drawFitted(c, items[i].label, lx, ly, rl)
         }
         c.drawCircle(cx, cy, inner - 6 * d, slice)
+        text.textSize = 18f * d
         c.drawText("×", cx, cy + text.textSize / 2, text)
+    }
+
+    /** Tegner teksten, så den passer i feltets bredde (mindre skrift eller to linjer). */
+    private fun drawFitted(c: Canvas, label: String, x: Float, y: Float, radius: Float) {
+        val maxW = 2f * radius * sin(Math.toRadians(sweep / 2.0)).toFloat() * 0.86f
+        val base = 13f * d
+        text.textSize = base
+        var lines = listOf(label)
+        if (text.measureText(label) > maxW && label.contains(' ')) {
+            val k = label.indexOf(' ')
+            lines = listOf(label.substring(0, k), label.substring(k + 1))
+        }
+        val widest = lines.maxOf { text.measureText(it) }
+        if (widest > maxW) text.textSize = (base * maxW / widest).coerceAtLeast(8f * d)
+        val lh = text.textSize * 1.15f
+        val top = y - lh * (lines.size - 1) / 2f + text.textSize / 3f
+        lines.forEachIndexed { k, l -> c.drawText(l, x, top + k * lh, text) }
     }
 
     private fun indexAt(x: Float, y: Float): Int {
