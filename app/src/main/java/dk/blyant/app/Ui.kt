@@ -1,0 +1,314 @@
+package dk.blyant.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.graphics.PathParser
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Ikon tegnet i et 24×24-koordinatsystem. */
+class Icon(private val painter: (Canvas, Paint) -> Unit) : Drawable() {
+    var color: Int = 0xFF2B2B2B.toInt()
+        set(value) { field = value; invalidateSelf() }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun draw(c: Canvas) {
+        val b = bounds
+        c.save()
+        c.translate(b.left.toFloat(), b.top.toFloat())
+        c.scale(b.width() / 24f, b.height() / 24f)
+        paint.reset()
+        paint.isAntiAlias = true
+        paint.color = color
+        paint.style = Paint.Style.FILL
+        painter(c, paint)
+        c.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+    override fun getIntrinsicWidth() = 24
+    override fun getIntrinsicHeight() = 24
+}
+
+object Icons {
+    private fun path(d: String): Icon {
+        val p = PathParser.createPathFromPathData(d)
+        return Icon { c, paint -> c.drawPath(p, paint) }
+    }
+
+    private fun stroke(paint: Paint, w: Float = 1.8f) {
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = w
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+    }
+
+    fun pencil() = path("M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z")
+    fun eraser() = path("M16.24,3.56l4.95,4.94c0.78,0.79 0.78,2.05 0,2.84L12,20.53a4,4 0 0,1 -5.66,0L2.81,17c-0.78,-0.79 -0.78,-2.05 0,-2.84l10.6,-10.6c0.79,-0.78 2.05,-0.78 2.83,0zM4.22,15.58l3.54,3.53c0.78,0.79 2.04,0.79 2.83,0l3.53,-3.53 -4.95,-4.95 -4.95,4.95z")
+    fun smudge() = path("M9,11.24V7.5C9,6.12 10.12,5 11.5,5S14,6.12 14,7.5v3.74c1.21,-0.81 2,-2.18 2,-3.74C16,5.01 13.99,3 11.5,3S7,5.01 7,7.5c0,1.56 0.79,2.93 2,3.74zm9.84,4.63l-4.54,-2.26c-0.17,-0.07 -0.35,-0.11 -0.54,-0.11H13v-6c0,-0.83 -0.67,-1.5 -1.5,-1.5S10,6.67 10,7.5v10.74l-3.43,-0.72c-0.08,-0.01 -0.15,-0.03 -0.24,-0.03 -0.31,0 -0.59,0.13 -0.79,0.33l-0.79,0.8 4.94,4.94c0.27,0.27 0.65,0.44 1.06,0.44h6.79c0.75,0 1.33,-0.55 1.44,-1.28l0.75,-5.27c0.01,-0.07 0.02,-0.14 0.02,-0.2 0,-0.62 -0.38,-1.16 -0.91,-1.38z")
+    fun undo() = path("M12.5,8c-2.65,0 -5.05,0.99 -6.9,2.6L2,7v9h9l-3.62,-3.62c1.39,-1.16 3.16,-1.88 5.12,-1.88 3.54,0 6.55,2.31 7.6,5.5l2.37,-0.78C21.08,11.03 17.15,8 12.5,8z")
+    fun redo() = path("M18.4,10.6C16.55,8.99 14.15,8 11.5,8c-4.65,0 -8.58,3.03 -9.96,7.22L3.9,16c1.05,-3.19 4.05,-5.5 7.6,-5.5 1.95,0 3.73,0.72 5.12,1.88L13,16h9V7l-3.6,3.6z")
+    fun layers() = path("M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74zM12,16l7.36,-5.73L21,9l-9,-7 -9,7 1.63,1.27L12,16z")
+    fun share() = path("M18,16.08c-0.76,0 -1.44,0.3 -1.96,0.77L8.91,12.7c0.05,-0.23 0.09,-0.46 0.09,-0.7s-0.04,-0.47 -0.09,-0.7l7.05,-4.11c0.54,0.5 1.25,0.81 2.04,0.81 1.66,0 3,-1.34 3,-3s-1.34,-3 -3,-3 -3,1.34 -3,3c0,0.24 0.04,0.47 0.09,0.7L8.04,9.81C7.5,9.31 6.79,9 6,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3c0.79,0 1.5,-0.31 2.04,-0.81l7.12,4.16c-0.05,0.21 -0.08,0.43 -0.08,0.65 0,1.61 1.31,2.92 2.92,2.92 1.61,0 2.92,-1.31 2.92,-2.92s-1.31,-2.92 -2.92,-2.92z")
+    fun save() = path("M17,3H5c-1.11,0 -2,0.9 -2,2v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V7l-4,-4zM12,19c-1.66,0 -3,-1.34 -3,-3s1.34,-3 3,-3 3,1.34 3,3 -1.34,3 -3,3zM15,9H5V5h10v4z")
+    fun more() = path("M12,8c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM12,10c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,16c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2z")
+    fun image() = path("M21,19V5c0,-1.1 -0.9,-2 -2,-2H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2zM8.5,13.5l2.5,3.01L14.5,12l4.5,6H5l3.5,-4.5z")
+    fun book() = path("M18,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM6,4h5v8l-2.5,-1.5L6,12V4z")
+    fun pages() = path("M4,8h4V4H4v4zm6,12h4v-4h-4v4zm-6,0h4v-4H4v4zm0,-6h4v-4H4v4zm6,0h4v-4h-4v4zm6,-10v4h4V4h-4zm-6,4h4V4h-4v4zm6,6h4v-4h-4v4zm0,6h4v-4h-4v4z")
+    fun prev() = path("M15.41,7.41L14,6l-6,6 6,6 1.41,-1.41L10.83,12z")
+    fun next() = path("M10,6L8.59,7.41 13.17,12l-4.58,4.59L10,18l6,-6z")
+    fun add() = path("M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
+    fun ruler() = path("M21,6H3c-1.1,0 -2,0.9 -2,2v8c0,1.1 0.9,2 2,2h18c1.1,0 2,-0.9 2,-2V8c0,-1.1 -0.9,-2 -2,-2zm0,10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z")
+    fun fullscreen() = path("M7,14H5v5h5v-2H7v-3zm-2,-4h2V7h3V5H5v5zm12,7h-3v2h5v-5h-2v3zM14,5v2h3v3h2V5h-5z")
+    fun settings() = path("M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.03,-0.7 -1.62,-0.94L14.4,2.81c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z")
+    fun trash() = path("M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z")
+    fun check() = path("M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
+    fun copy() = path("M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zm3,4H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2zm0,16H8V7h11v14z")
+    fun eye() = path("M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5zm0,-8c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z")
+
+    fun eyeOff(): Icon {
+        val eye = PathParser.createPathFromPathData("M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 -6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5z")
+        return Icon { c, p ->
+            p.alpha = 110
+            c.drawPath(eye, p)
+            p.alpha = 255
+            stroke(p, 2.2f)
+            c.drawLine(3f, 3f, 21f, 21f, p)
+        }
+    }
+
+    /** Blyantspids: træ og grafit. graphite = grafittens farve (afspejler hårdheden). */
+    fun tip(graphite: Int = 0xFF2B2B2B.toInt()) = Icon { c, p ->
+        val wood = Path().apply { moveTo(5f, 3f); lineTo(19f, 3f); lineTo(14.2f, 15.5f); lineTo(9.8f, 15.5f); close() }
+        val lead = Path().apply { moveTo(9.8f, 15.5f); lineTo(14.2f, 15.5f); lineTo(12f, 21.5f); close() }
+        p.color = 0xFFE7C08A.toInt()
+        c.drawPath(wood, p)
+        p.color = graphite
+        c.drawPath(lead, p)
+        stroke(p, 1.1f)
+        p.color = 0xFF6B5634.toInt()
+        c.drawPath(wood, p)
+        c.drawLine(8f, 3f, 11f, 15.5f, p)
+        c.drawLine(16f, 3f, 13f, 15.5f, p)
+    }
+
+    fun lasso() = Icon { c, p ->
+        stroke(p, 1.8f)
+        p.pathEffect = DashPathEffect(floatArrayOf(2.6f, 2.2f), 0f)
+        c.drawOval(RectF(3f, 3.5f, 21f, 15f), p)
+        p.pathEffect = null
+        val tail = Path().apply { moveTo(8f, 14f); cubicTo(6f, 18f, 10f, 19f, 9f, 22f) }
+        c.drawPath(tail, p)
+    }
+
+    fun symmetry() = Icon { c, p ->
+        val left = Path().apply { moveTo(10.5f, 5f); cubicTo(3f, 3f, 2f, 12f, 6f, 13f); cubicTo(2f, 16f, 6f, 21f, 10.5f, 17f); close() }
+        val right = Path().apply { moveTo(13.5f, 5f); cubicTo(21f, 3f, 22f, 12f, 18f, 13f); cubicTo(22f, 16f, 18f, 21f, 13.5f, 17f); close() }
+        c.drawPath(left, p)
+        p.alpha = 120
+        c.drawPath(right, p)
+        p.alpha = 255
+        stroke(p, 1.4f)
+        p.pathEffect = DashPathEffect(floatArrayOf(2f, 1.6f), 0f)
+        c.drawLine(12f, 1.5f, 12f, 22.5f, p)
+    }
+
+    fun perspective() = Icon { c, p ->
+        stroke(p, 1.5f)
+        c.drawLine(1.5f, 10f, 22.5f, 10f, p)
+        for (x in listOf(2f, 7f, 17f, 22f)) c.drawLine(12f, 10f, x, 22f, p)
+        p.style = Paint.Style.FILL
+        c.drawCircle(12f, 10f, 2.2f, p)
+    }
+
+    fun helpers() = Icon { c, p ->
+        stroke(p, 1.6f)
+        // vinkel/trekant-lineal
+        val tri = Path().apply { moveTo(3f, 21f); lineTo(3f, 4f); lineTo(20f, 21f); close() }
+        c.drawPath(tri, p)
+        val inner = Path().apply { moveTo(6.5f, 17.5f); lineTo(6.5f, 12.5f); lineTo(11.5f, 17.5f); close() }
+        c.drawPath(inner, p)
+        for (k in 0 until 4) c.drawLine(3f, 7f + k * 3.5f, 5f, 7f + k * 3.5f, p)
+    }
+
+    fun paper() = Icon { c, p ->
+        stroke(p, 1.6f)
+        c.drawRoundRect(RectF(4.5f, 2.5f, 19.5f, 21.5f), 1.5f, 1.5f, p)
+        p.strokeWidth = 1.1f
+        for (k in 0 until 5) c.drawLine(7f, 7f + k * 3f, 17f, 7f + k * 3f, p)
+    }
+
+    fun fitView() = Icon { c, p ->
+        stroke(p, 1.6f)
+        c.drawRect(6f, 7f, 18f, 17f, p)
+        c.drawLine(2f, 2f, 6f, 6f, p); c.drawLine(22f, 2f, 18f, 6f, p)
+        c.drawLine(2f, 22f, 6f, 18f, p); c.drawLine(22f, 22f, 18f, 18f, p)
+    }
+
+    fun import() = Icon { c, p ->
+        stroke(p, 1.8f)
+        c.drawLine(12f, 3f, 12f, 15f, p)
+        c.drawLine(7f, 10f, 12f, 15f, p)
+        c.drawLine(17f, 10f, 12f, 15f, p)
+        c.drawLine(4f, 16f, 4f, 20.5f, p)
+        c.drawLine(4f, 20.5f, 20f, 20.5f, p)
+        c.drawLine(20f, 20.5f, 20f, 16f, p)
+    }
+
+    fun shapes() = Icon { c, p ->
+        stroke(p, 1.6f)
+        c.drawCircle(8f, 8f, 5f, p)
+        c.drawRect(11f, 11f, 21f, 21f, p)
+    }
+}
+
+/** Ikonknap med lille tekst under. */
+class ToolBtn(context: Context, icon: Drawable, label: String) : LinearLayout(context) {
+    private val d = resources.displayMetrics.density
+    val iconView = ImageView(context)
+    val labelView = TextView(context)
+
+    var label: String
+        get() = labelView.text.toString()
+        set(v) { labelView.text = v }
+
+    var icon: Drawable
+        get() = iconView.drawable
+        set(v) { iconView.setImageDrawable(v) }
+
+    var selectedState = false
+        set(v) {
+            field = v
+            background = if (v) GradientDrawable().apply {
+                cornerRadius = 10 * d
+                setColor(0xFFD6E4F5.toInt())
+            } else null
+        }
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        isClickable = true
+        isFocusable = true
+        minimumWidth = (56 * d).toInt()
+        setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (2 * d).toInt())
+        iconView.setImageDrawable(icon)
+        addView(iconView, LayoutParams((26 * d).toInt(), (26 * d).toInt()))
+        labelView.text = label
+        labelView.textSize = 10.5f
+        labelView.setTextColor(0xFF333333.toInt())
+        labelView.gravity = Gravity.CENTER
+        labelView.maxLines = 1
+        addView(labelView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        alpha = if (enabled) 1f else 0.35f
+    }
+}
+
+/**
+ * Levende forhåndsvisning af en streg med de aktuelle indstillinger
+ * (tegnet med den rigtige pensel, fra let til hårdt tryk).
+ */
+class StrokePreview(context: Context) : View(context) {
+    var hardness = 1
+        set(v) { field = v; render() }
+    var size = 6f
+        set(v) { field = v; render() }
+    var tiltStrength = 0f
+        set(v) { field = v; render() }
+    private var bmp: Bitmap? = null
+    private val brush = PencilBrush()
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        render()
+    }
+
+    private fun render() {
+        if (width <= 0 || height <= 0) return
+        val b = bmp?.takeIf { it.width == width && it.height == height }
+            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bmp?.recycle(); bmp = it }
+        b.eraseColor(Color.WHITE)
+        val c = Canvas(b)
+        val st = Stroke(ToolId.PENCIL, size, hardness, 0.5f, 42L, tiltStrength, 0.87f)
+        val n = 80
+        val pad = size * 2 + 8
+        for (i in 0..n) {
+            val f = i / n.toFloat()
+            val x = pad + f * (width - 2 * pad)
+            val y = height / 2f + sin(f * 2 * PI).toFloat() * (height / 2f - pad).coerceAtLeast(2f) * 0.6f
+            // tryk stiger fra let til hårdt; sidste tredjedel tippes for at vise skravering
+            val p = (0.1f + f * 0.9f).coerceIn(0f, 1f)
+            val tilt = if (f > 0.66f) 1.2f else 0f
+            st.add(x, y, p, tilt, 0f)
+        }
+        StrokePainter(brush, st, b).paintNew(c)
+        invalidate()
+    }
+
+    override fun onDraw(c: Canvas) {
+        bmp?.let { c.drawBitmap(it, 0f, 0f, null) }
+    }
+}
+
+/** Lille prøve på en papirtype og -farve. */
+class PaperSwatch(context: Context, private val type: Int, private val tone: Int) : View(context) {
+    var selectedState = false
+        set(v) { field = v; invalidate() }
+    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        c.save()
+        c.clipRect(0, 0, width, height)
+        Paper.drawBackground(c, width, height, tone, false)
+        if (type != Paper.PLAIN) Paper.draw(c, width, height, type)
+        c.restore()
+        border.color = if (selectedState) 0xFF2F6FB0.toInt() else 0xFFBDBDBD.toInt()
+        border.strokeWidth = (if (selectedState) 3f else 1f) * d
+        c.drawRect(border.strokeWidth / 2, border.strokeWidth / 2, width - border.strokeWidth / 2, height - border.strokeWidth / 2, border)
+    }
+}
+
+/** Rund farveprøve. */
+class ToneSwatch(context: Context, private val tone: Int) : View(context) {
+    var selectedState = false
+        set(v) { field = v; invalidate() }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val r = width.coerceAtMost(height) / 2f - 3 * d
+        fill.color = Paper.toneColor(tone)
+        c.drawCircle(width / 2f, height / 2f, r, fill)
+        border.color = if (selectedState) 0xFF2F6FB0.toInt() else 0xFFAAAAAA.toInt()
+        border.strokeWidth = (if (selectedState) 3f else 1f) * d
+        c.drawCircle(width / 2f, height / 2f, r, border)
+    }
+}
+
+@Suppress("unused")
+private val unusedRandom = Random(0)

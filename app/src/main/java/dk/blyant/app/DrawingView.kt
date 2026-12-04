@@ -664,10 +664,27 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun sideTool() = if (sideButtonMode == 1) ToolId.SMUDGE else ToolId.ERASER
 
+    private val sideIsTool get() = sideButtonMode == 0 || sideButtonMode == 1
+
     private fun toolForPen(e: MotionEvent, i: Int): Int {
         if (e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER) return ToolId.ERASER
-        if (sideButtonMode != 2 && (stylusBits(e) || keyButtonHeld || hoverButtonHeld)) return sideTool()
+        if (sideIsTool && (stylusBits(e) || keyButtonHeld || hoverButtonHeld)) return sideTool()
         return tool
+    }
+
+    /** Sideknap sat til hurtigmenu: åbn ved tryk (stigende flanke). */
+    private var lastButtonDown = false
+
+    private fun buttonState(down: Boolean) {
+        if (sideButtonMode == 3 && down && !lastButtonDown) {
+            if (current != null) {
+                paintCurrent()
+                finishStroke()
+            }
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            onQuickMenu?.invoke(cursorX, cursorY)
+        }
+        lastButtonDown = down
     }
 
     private fun toDoc(x: Float, y: Float): FloatArray {
@@ -871,6 +888,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 if (penLike) {
                     lastStylusTime = now
                     removeCallbacks(hoverRunnable)
+                    if (sideButtonMode == 3 && (stylusBits(e) || keyButtonHeld)) {
+                        buttonState(true)
+                        return true
+                    }
                     if (current == null && lassoPointer == MotionEvent.INVALID_POINTER_ID) {
                         if (gestureActive || rulerMode || vpDrag >= 0) {
                             endGesture(false)
@@ -925,13 +946,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                         if (currentIsPen) lastStylusTime = now
                         val x = e.getX(idx)
                         val y = e.getY(idx)
-                        val switchToSide = currentIsPen && st.tool == ToolId.PENCIL && !snapped &&
-                            sideButtonMode != 2 && (stylusBits(e) || keyButtonHeld)
+                        if (currentIsPen) buttonState(stylusBits(e) || keyButtonHeld)
+                        val switchToSide = current != null && currentIsPen && st.tool == ToolId.PENCIL && !snapped &&
+                            sideIsTool && (stylusBits(e) || keyButtonHeld)
                         if (switchToSide) {
                             paintCurrent()
                             finishStroke()
                             startStroke(e, idx, sideTool(), true, false)
-                        } else if (!snapped) {
+                        } else if (!snapped && current != null) {
                             for (h in 0 until e.historySize) addPoint(e, idx, h)
                             addPoint(e, idx, -1)
                             paintCurrent()
@@ -1019,6 +1041,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 hoverButtonHeld = stylusBits(e)
                 cursorX = e.x
                 cursorY = e.y
+                if (pen) buttonState(hoverButtonHeld)
+                cursorX = e.x
+                cursorY = e.y
                 cursorVisible = true
                 cursorTool = if (pen) toolForPen(e, 0) else tool
                 if (hoverMenuEnabled && pen) {
@@ -1046,6 +1071,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (a == MotionEvent.ACTION_BUTTON_PRESS || a == MotionEvent.ACTION_BUTTON_RELEASE) {
             logMotion(e)
             hoverButtonHeld = stylusBits(e)
+            buttonState(hoverButtonHeld)
             if (cursorVisible) cursorTool = if (isPen(e.getToolType(0))) toolForPen(e, 0) else tool
             invalidate()
             return true
@@ -1060,6 +1086,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         if (keyCode in 308..311) {
             keyButtonHeld = down
+            buttonState(down)
             return true
         }
         return false

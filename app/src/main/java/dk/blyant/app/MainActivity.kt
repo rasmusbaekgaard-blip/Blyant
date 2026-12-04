@@ -10,6 +10,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Bundle
@@ -18,13 +20,14 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
@@ -45,43 +48,47 @@ class MainActivity : BaseExportActivity() {
         const val REQ_PDF = 4722
         const val REQ_PAGES = 4723
         const val REQ_REF = 4724
+
+        /** Grafittens farve i ikonerne pr. hårdhed (2H lys … 6B næsten sort). */
+        val TIP_GRAYS = intArrayOf(
+            0xFFA0A0A0.toInt(), 0xFF707070.toInt(), 0xFF4A4A4A.toInt(), 0xFF2A2A2A.toInt(), 0xFF0A0A0A.toInt()
+        )
     }
 
     private lateinit var prefs: Prefs
     private lateinit var store: DrawingStore
     private lateinit var drawing: DrawingView
+    private lateinit var frame: FrameLayout
     private lateinit var toolbars: LinearLayout
-    private lateinit var showBarsButton: Button
-    private lateinit var optionsRow: LinearLayout
-    private lateinit var btnPencil: Button
-    private lateinit var btnEraser: Button
-    private lateinit var btnSmudge: Button
-    private lateinit var btnLasso: Button
-    private lateinit var btnUndo: Button
-    private lateinit var btnRedo: Button
-    private lateinit var btnPaper: Button
-    private lateinit var btnExport: Button
-    private lateinit var btnImport: Button
-    private lateinit var btnPage: Button
-    private lateinit var btnPrev: Button
-    private lateinit var btnNext: Button
-    private lateinit var btnLayer: Button
-    private lateinit var btnRuler: Button
-    private lateinit var btnSketch: Button
+    private lateinit var showBarsButton: ToolBtn
+    private lateinit var selectionBar: LinearLayout
+
+    private lateinit var btnPrev: ToolBtn
+    private lateinit var btnPage: TextView
+    private lateinit var btnNext: ToolBtn
+    private lateinit var btnPencil: ToolBtn
+    private lateinit var btnTip: ToolBtn
+    private lateinit var btnEraser: ToolBtn
+    private lateinit var btnSmudge: ToolBtn
+    private lateinit var btnLasso: ToolBtn
+    private lateinit var btnLayer: ToolBtn
+    private lateinit var btnSketch: ToolBtn
+    private lateinit var btnHelpers: ToolBtn
+    private lateinit var btnPaper: ToolBtn
+    private lateinit var btnRef: ToolBtn
+    private lateinit var btnUndo: ToolBtn
+    private lateinit var btnRedo: ToolBtn
+    private lateinit var btnExport: ToolBtn
+    private lateinit var btnMore: ToolBtn
 
     private var nb: NotebookMeta? = null
     private var pageIndex = 0
     private var loadToken = 0
     private var fullscreen = false
-    private lateinit var frame: FrameLayout
-    private lateinit var btnSym: Button
-    private lateinit var btnPersp: Button
-    private lateinit var btnRef: Button
     private var quickMenu: RadialMenu? = null
     private var refWindow: RefWindow? = null
     private var refBitmap: Bitmap? = null
-
-    private val selectedBg = 0xFFD2D2D2.toInt()
+    private var panel: PopupWindow? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,21 +121,14 @@ class MainActivity : BaseExportActivity() {
     }
 
     // =====================================================================
-    // Brugerflade
+    // Små byggeklodser
     // =====================================================================
-
-    private fun separator() = View(this).apply {
-        setBackgroundColor(0xFFC8C8C8.toInt())
-        layoutParams = LinearLayout.LayoutParams(dp(1), dp(32)).apply {
-            marginStart = dp(6); marginEnd = dp(6)
-        }
-    }
 
     private fun label(text: String) = TextView(this).apply {
         this.text = text
         setTextColor(0xFF333333.toInt())
         textSize = 15f
-        setPadding(dp(12), 0, dp(6), 0)
+        setPadding(0, 0, dp(8), 0)
     }
 
     private fun slider(
@@ -144,8 +144,7 @@ class MainActivity : BaseExportActivity() {
         val sb = SeekBar(this).apply {
             max = 1000
             progress = (((value - lo) / (hi - lo)) * 1000).roundToInt().coerceIn(0, 1000)
-            layoutParams = LinearLayout.LayoutParams(dp(200), LinearLayout.LayoutParams.WRAP_CONTENT)
-            // Forhindr at værktøjslinjen scroller, mens skyderen trækkes.
+            layoutParams = LinearLayout.LayoutParams(dp(220), LinearLayout.LayoutParams.WRAP_CONTENT)
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
@@ -165,20 +164,46 @@ class MainActivity : BaseExportActivity() {
                 override fun onStopTrackingTouch(s: SeekBar) {}
             })
         }
-        return listOf(label(name), sb, valueTv)
+        return listOf(label(name).apply { minWidth = dp(110) }, sb, valueTv)
     }
 
-    private fun scrollRow(row: LinearLayout, bg: Int, h: Int) = HorizontalScrollView(this).apply {
-        setBackgroundColor(bg)
-        isHorizontalScrollBarEnabled = false
-        addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(h)))
+    private fun btn(icon: Icon, text: String, onClick: () -> Unit) = ToolBtn(this, icon, text).apply {
+        setOnClickListener { onClick() }
     }
 
-    private fun hRow() = LinearLayout(this).apply {
+    /** En gruppe af knapper på en afrundet hvid "ø". */
+    private fun group(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(6), 0, dp(6), 0)
+        background = GradientDrawable().apply {
+            cornerRadius = 14 * density
+            setColor(Color.WHITE)
+            setStroke(dp(1), 0xFFDDDDDD.toInt())
+        }
+        setPadding(dp(4), dp(2), dp(4), dp(2))
+        views.forEach { addView(it) }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(8) }
     }
+
+    private fun chipRow(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        views.forEach { addView(it) }
+    }
+
+    private fun sectionTitle(text: String) = TextView(this).apply {
+        this.text = text
+        setTypeface(typeface, Typeface.BOLD)
+        textSize = 14f
+        setTextColor(0xFF555555.toInt())
+        setPadding(0, dp(12), 0, dp(4))
+    }
+
+    // =====================================================================
+    // Hovedlinje
+    // =====================================================================
 
     private fun buildUi() {
         frame = FrameLayout(this).apply { keepScreenOn = true }
@@ -186,79 +211,119 @@ class MainActivity : BaseExportActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
         }
-        toolbars = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        toolbars = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFEEEEEE.toInt())
+        }
 
-        val row1 = hRow()
-        btnPrev = toolButton("◀") { goToPage(pageIndex - 1) }.apply { minWidth = dp(44) }
-        btnPage = toolButton("Side 1/1") { showPageMenu() }
-        btnNext = toolButton("▶") { goToPage(pageIndex + 1) }.apply { minWidth = dp(44) }
-        btnPencil = toolButton("Blyant") { selectTool(ToolId.PENCIL) }
-        btnEraser = toolButton("Viskelæder") { selectTool(ToolId.ERASER) }
-        btnSmudge = toolButton("Udtvær") { selectTool(ToolId.SMUDGE) }
-        btnLasso = toolButton("Markér") { selectTool(ToolId.LASSO) }
-        btnLayer = toolButton("Lag: Rent") { toggleLayer() }
-        btnRuler = toolButton("Lineal") { toggleRuler() }
-        btnSketch = toolButton("Skitse: vist") { toggleSketchVisible() }
-        btnUndo = toolButton("Fortryd") { drawing.undo() }
-        btnRedo = toolButton("Gendan") { drawing.redo() }
-        btnPaper = toolButton("Papir…") { showPaperMenu() }
-        btnSym = toolButton("Symmetri: fra") { cycleSymmetry() }
-        btnPersp = toolButton("Perspektiv: fra") { cyclePerspective() }
-        btnRef = toolButton("Reference") { toggleReference() }
-        btnExport = toolButton("Eksportér…") { showExportMenu() }
-        btnImport = toolButton("Importér…") { showImportMenu() }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
 
-        row1.addView(toolButton("Notesbøger") { openGallery() })
-        row1.addView(toolButton("+ Ny") { newNotebook() })
-        row1.addView(separator())
-        row1.addView(btnPrev); row1.addView(btnPage); row1.addView(btnNext)
-        row1.addView(toolButton("+ Side") { addPageAfter() })
-        row1.addView(toolButton("Sider") { openPages() })
-        row1.addView(separator())
-        row1.addView(btnPencil); row1.addView(btnEraser); row1.addView(btnSmudge); row1.addView(btnLasso)
-        row1.addView(separator())
-        row1.addView(btnLayer)
-        row1.addView(btnSketch)
-        row1.addView(toolButton("Lag…") { showLayerDialog() })
-        row1.addView(btnRuler)
-        row1.addView(btnSym)
-        row1.addView(btnPersp)
-        row1.addView(btnRef)
-        row1.addView(separator())
-        row1.addView(btnUndo); row1.addView(btnRedo)
-        row1.addView(toolButton("Ryd") { drawing.clearLayer() })
-        row1.addView(separator())
-        row1.addView(btnPaper)
-        row1.addView(toolButton("Tilpas") { drawing.fitToView() })
-        row1.addView(toolButton("Fuld skærm") { setFullscreen(true) })
-        row1.addView(separator())
-        row1.addView(toolButton("Gem") { quickSave() })
-        row1.addView(btnExport)
-        row1.addView(btnImport)
-        row1.addView(toolButton("Indstillinger") { showSettings() })
+        // Notesbog og sider
+        btnPrev = btn(Icons.prev(), "Forrige") { goToPage(pageIndex - 1) }
+        btnNext = btn(Icons.next(), "Næste") { goToPage(pageIndex + 1) }
+        btnPage = TextView(this).apply {
+            text = "1/1"
+            textSize = 15f
+            setTextColor(0xFF222222.toInt())
+            gravity = Gravity.CENTER
+            minWidth = dp(44)
+            setPadding(dp(4), 0, dp(4), 0)
+            setOnClickListener { showPageMenu() }
+        }
+        bar.addView(group(
+            btn(Icons.book(), "Notesbøger") { openGallery() },
+            btn(Icons.pages(), "Sider") { openPages() },
+            btnPrev, btnPage, btnNext,
+            btn(Icons.add(), "Ny side") { addPageAfter() }
+        ))
 
-        optionsRow = hRow()
-        toolbars.addView(scrollRow(row1, 0xFFF0F0F0.toInt(), 56))
-        toolbars.addView(scrollRow(optionsRow, 0xFFF7F7F7.toInt(), 50))
+        // Værktøjer
+        btnPencil = btn(Icons.pencil(), "Blyant") {
+            if (drawing.tool == ToolId.PENCIL) showTipPanel() else selectTool(ToolId.PENCIL)
+        }
+        btnTip = btn(Icons.tip(), "HB") {
+            selectTool(ToolId.PENCIL)
+            showTipPanel()
+        }
+        btnEraser = btn(Icons.eraser(), "Viskelæder") {
+            if (drawing.tool == ToolId.ERASER) showEraserPanel() else selectTool(ToolId.ERASER)
+        }
+        btnSmudge = btn(Icons.smudge(), "Udtvær") {
+            if (drawing.tool == ToolId.SMUDGE) showSmudgePanel() else selectTool(ToolId.SMUDGE)
+        }
+        btnLasso = btn(Icons.lasso(), "Markér") {
+            selectTool(ToolId.LASSO)
+            if (!drawing.hasSelection) toast("Tegn en ring om det, du vil flytte")
+        }
+        bar.addView(group(btnPencil, btnTip, btnEraser, btnSmudge, btnLasso))
+
+        // Lag
+        btnLayer = btn(Icons.layers(), "Lag: Rent") { showLayerPanel() }
+        btnLayer.setOnLongClickListener { toggleLayer(); true }
+        btnSketch = btn(Icons.eye(), "Skitse") { toggleSketchVisible() }
+        bar.addView(group(btnLayer, btnSketch))
+
+        // Hjælpere og papir
+        btnHelpers = btn(Icons.helpers(), "Hjælpere") { showHelpersPanel() }
+        btnPaper = btn(Icons.paper(), "Papir") { showPaperPanel() }
+        btnRef = btn(Icons.image(), "Reference") { toggleReference() }
+        bar.addView(group(btnHelpers, btnPaper, btnRef))
+
+        // Fortryd
+        btnUndo = btn(Icons.undo(), "Fortryd") { drawing.undo() }
+        btnRedo = btn(Icons.redo(), "Gendan") { drawing.redo() }
+        bar.addView(group(btnUndo, btnRedo))
+
+        // Gem / del / mere
+        btnExport = btn(Icons.share(), "Del") { showExportMenu() }
+        btnMore = btn(Icons.more(), "Mere") { showMorePanel() }
+        bar.addView(group(btn(Icons.save(), "Gem") { quickSave() }, btnExport, btnMore))
+
+        toolbars.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(bar)
+        })
         toolbars.addView(View(this).apply { setBackgroundColor(0xFFD0D0D0.toInt()) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
         drawing = DrawingView(this, null)
         drawing.onHistoryChanged = { updateButtons() }
-        drawing.onSelectionChanged = { if (drawing.tool == ToolId.LASSO) buildOptions() }
-        drawing.onQuickMenu = { x, y -> showQuickMenu(x, y) }
+        drawing.onSelectionChanged = { active ->
+            selectionBar.visibility = if (active) View.VISIBLE else View.GONE
+            updateButtons()
+        }
+        drawing.onQuickMenu = { x, y -> if (quickMenu != null) closeQuickMenu() else showQuickMenu(x, y) }
         col.addView(toolbars)
         col.addView(drawing, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         frame.addView(col)
 
-        showBarsButton = toolButton("Værktøjer") { setFullscreen(false) }.apply {
-            setBackgroundColor(0xCCF0F0F0.toInt())
+        // Svævende linje til markering
+        selectionBar = group(
+            btn(Icons.copy(), "Kopiér") { drawing.copySelection() },
+            btn(Icons.trash(), "Slet") { drawing.deleteSelection() },
+            btn(Icons.check(), "Færdig") { drawing.commitSelection() }
+        ).apply {
+            elevation = 8 * density
             visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, dp(44), Gravity.TOP or Gravity.END
-            ).apply { setMargins(0, dp(10), dp(10), 0) }
         }
-        frame.addView(showBarsButton)
+        frame.addView(selectionBar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(24) })
+
+        showBarsButton = btn(Icons.fullscreen(), "Værktøjer") { setFullscreen(false) }.apply {
+            background = GradientDrawable().apply { cornerRadius = 12 * density; setColor(0xE6FFFFFF.toInt()) }
+            elevation = 6 * density
+            visibility = View.GONE
+        }
+        frame.addView(showBarsButton, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(12), dp(12), 0) })
+
         setContentView(frame)
     }
 
@@ -287,33 +352,337 @@ class MainActivity : BaseExportActivity() {
 
     private fun selectTool(t: Int) {
         drawing.tool = t
-        buildOptions()
         updateButtons()
+    }
+
+    private fun updateButtons() {
+        btnPencil.selectedState = drawing.tool == ToolId.PENCIL
+        btnEraser.selectedState = drawing.tool == ToolId.ERASER
+        btnSmudge.selectedState = drawing.tool == ToolId.SMUDGE
+        btnLasso.selectedState = drawing.tool == ToolId.LASSO
+        refreshTip()
+        val sketch = drawing.activeLayer == DrawingView.SKETCH
+        btnLayer.label = if (sketch) "Lag: Skitse" else "Lag: Rent"
+        btnLayer.selectedState = sketch
+        btnSketch.icon = if (drawing.sketchVisible) Icons.eye() else Icons.eyeOff()
+        btnSketch.label = if (drawing.sketchVisible) "Skitse vist" else "Skitse skjult"
+        btnHelpers.selectedState = drawing.rulerVisible || drawing.symmetry != 0 || drawing.perspective != 0
+        btnPaper.label = Paper.names[drawing.paper]
+        btnRef.selectedState = refWindow != null
+        btnUndo.isEnabled = drawing.canUndo
+        btnRedo.isEnabled = drawing.canRedo
+        val n = nb?.pages?.size ?: 1
+        btnPage.text = "${pageIndex + 1}/$n"
+        btnPrev.isEnabled = pageIndex > 0
+        btnNext.isEnabled = pageIndex < n - 1
+    }
+
+    private fun refreshTip() {
+        val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
+        btnTip.icon = Icons.tip(TIP_GRAYS[h])
+        btnTip.label = "${HARDNESSES[h].name} · ${drawing.pencilSize.roundToInt()}"
+    }
+
+    private fun tiltLabel(v: Float): String =
+        if (v < 0.01f) "Fra" else "${(v * 100).roundToInt()} %"
+
+    // =====================================================================
+    // Paneler
+    // =====================================================================
+
+    private fun showPanel(anchor: View, title: String, build: (LinearLayout) -> Unit) {
+        panel?.dismiss()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(16))
+        }
+        col.addView(TextView(this).apply {
+            text = title
+            setTypeface(typeface, Typeface.BOLD)
+            textSize = 17f
+            setTextColor(0xFF111111.toInt())
+        })
+        build(col)
+        val scroll = ScrollView(this).apply { addView(col) }
+        val pw = PopupWindow(scroll, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        pw.setBackgroundDrawable(GradientDrawable().apply {
+            cornerRadius = 16 * density
+            setColor(Color.WHITE)
+            setStroke(dp(1), 0xFFDADADA.toInt())
+        })
+        pw.elevation = 16 * density
+        pw.isOutsideTouchable = true
+        pw.setOnDismissListener { if (panel === pw) panel = null }
+        panel = pw
+        pw.showAsDropDown(anchor, 0, dp(6))
+    }
+
+    private fun chip(icon: Icon, text: String, selected: Boolean, onClick: () -> Unit) =
+        btn(icon, text, onClick).apply { selectedState = selected }
+
+    /** "Blyantspids": hårdhed, størrelse, skravering og favoritter med levende prøve. */
+    private fun showTipPanel() {
+        showPanel(btnTip, "Blyantspids") { col ->
+            val preview = StrokePreview(this).apply {
+                hardness = drawing.hardness
+                size = drawing.pencilSize
+                tiltStrength = drawing.tiltStrength
+                background = GradientDrawable().apply {
+                    cornerRadius = 8 * density; setColor(Color.WHITE); setStroke(dp(1), 0xFFE0E0E0.toInt())
+                }
+            }
+            col.addView(sectionTitle("Hårdhed"))
+            val chips = ArrayList<ToolBtn>()
+            val row = chipRow()
+            HARDNESSES.forEachIndexed { i, h ->
+                val c = chip(Icons.tip(TIP_GRAYS[i]), h.name, drawing.hardness == i) {
+                    drawing.hardness = i
+                    prefs.hardness = i
+                    chips.forEachIndexed { k, b -> b.selectedState = k == i }
+                    preview.hardness = i
+                    refreshTip()
+                }
+                chips.add(c)
+                row.addView(c)
+            }
+            col.addView(row)
+            col.addView(sectionTitle("Prøve (let → hårdt tryk, til sidst skråt)"))
+            col.addView(preview, LinearLayout.LayoutParams(dp(420), dp(80)))
+            col.addView(sectionTitle("Spids"))
+            col.addView(chipRow(*slider("Størrelse", 2f, 30f, drawing.pencilSize, { "%.0f".format(it) }) {
+                drawing.pencilSize = it; prefs.pencilSize = it
+                preview.size = it
+                refreshTip()
+            }.toTypedArray()))
+            col.addView(chipRow(*slider("Skravering", 0f, 1f, drawing.tiltStrength, ::tiltLabel) {
+                drawing.tiltStrength = it; prefs.tiltStrength = it
+                preview.tiltStrength = it
+            }.toTypedArray()))
+            col.addView(sectionTitle("Favoritter  (tryk = brug · hold = gem nuværende)"))
+            val favRow = chipRow()
+            for (i in 0 until 4) {
+                val (icon, text) = favVisual(prefs.getFav(i))
+                favRow.addView(btn(icon, text) { applyFav(i); panel?.dismiss() }.apply {
+                    setOnLongClickListener { saveFav(i); showTipPanel(); true }
+                })
+            }
+            col.addView(favRow)
+        }
+    }
+
+    private fun showEraserPanel() {
+        showPanel(btnEraser, "Viskelæder") { col ->
+            col.addView(chipRow(*slider("Størrelse", 8f, 150f, drawing.eraserSize, { "%.0f".format(it) }) {
+                drawing.eraserSize = it; prefs.eraserSize = it
+            }.toTypedArray()))
+            col.addView(hint("Tip: pennens sideknap kan også bruges som viskelæder (Indstillinger)."))
+        }
+    }
+
+    private fun showSmudgePanel() {
+        showPanel(btnSmudge, "Udtvær") { col ->
+            col.addView(chipRow(*slider("Størrelse", 10f, 150f, drawing.smudgeSize, { "%.0f".format(it) }) {
+                drawing.smudgeSize = it; prefs.smudgeSize = it
+            }.toTypedArray()))
+            col.addView(chipRow(*slider("Styrke", 0.1f, 1f, drawing.smudgeStrength, { "${(it * 100).roundToInt()} %" }) {
+                drawing.smudgeStrength = it; prefs.smudgeStrength = it
+            }.toTypedArray()))
+        }
+    }
+
+    private fun showLayerPanel() {
+        showPanel(btnLayer, "Lag") { col ->
+            col.addView(sectionTitle("Tegn på"))
+            lateinit var ink: ToolBtn
+            lateinit var sk: ToolBtn
+            ink = chip(Icons.pencil(), "Rent lag", drawing.activeLayer == DrawingView.INK) {
+                drawing.activeLayer = DrawingView.INK
+                ink.selectedState = true; sk.selectedState = false
+                updateButtons()
+            }
+            sk = chip(Icons.layers(), "Skitselag", drawing.activeLayer == DrawingView.SKETCH) {
+                drawing.activeLayer = DrawingView.SKETCH
+                if (!drawing.sketchVisible) { drawing.sketchVisible = true; prefs.sketchVisible = true }
+                ink.selectedState = false; sk.selectedState = true
+                updateButtons()
+            }
+            col.addView(chipRow(ink, sk))
+            col.addView(hint("Hold på Lag-knappen for hurtigt at skifte mellem lagene."))
+
+            col.addView(sectionTitle("Skitselag"))
+            col.addView(switch("Vis skitselag", drawing.sketchVisible) {
+                drawing.sketchVisible = it; prefs.sketchVisible = it; updateButtons()
+            })
+            col.addView(switch("Vis skitsen i blå", drawing.sketchBlue) {
+                drawing.sketchBlue = it; prefs.sketchBlue = it
+            })
+            col.addView(chipRow(*slider("Synlighed", 0.1f, 1f, drawing.sketchOpacity, { "${(it * 100).roundToInt()} %" }) {
+                drawing.sketchOpacity = it; prefs.sketchOpacity = it
+            }.toTypedArray()))
+            col.addView(chipRow(
+                btn(Icons.trash(), "Ryd skitse") { drawing.clearLayer(DrawingView.SKETCH) },
+                btn(Icons.trash(), "Ryd rent lag") { drawing.clearLayer(DrawingView.INK) }
+            ))
+
+            col.addView(sectionTitle("Underlag (foto eller PDF-side)"))
+            if (drawing.hasUnderlay) {
+                col.addView(chipRow(*slider("Styrke", 0.05f, 1f, drawing.underAlpha, { "${(it * 100).roundToInt()} %" }) {
+                    drawing.underAlpha = it
+                }.toTypedArray()))
+            }
+            col.addView(chipRow(
+                btn(Icons.image(), "Importér foto") { panel?.dismiss(); pickImage() },
+                btn(Icons.trash(), "Fjern underlag") { drawing.removeUnderlay() }
+            ))
+        }
+    }
+
+    private fun showHelpersPanel() {
+        showPanel(btnHelpers, "Hjælpere") { col ->
+            col.addView(sectionTitle("Lineal og former"))
+            lateinit var ruler: ToolBtn
+            lateinit var shapes: ToolBtn
+            ruler = chip(Icons.ruler(), "Lineal", drawing.rulerVisible) {
+                toggleRuler(); ruler.selectedState = drawing.rulerVisible
+            }
+            shapes = chip(Icons.shapes(), "Former", drawing.shapesEnabled) {
+                drawing.shapesEnabled = !drawing.shapesEnabled
+                prefs.shapes = drawing.shapesEnabled
+                shapes.selectedState = drawing.shapesEnabled
+            }
+            col.addView(chipRow(ruler, shapes))
+            col.addView(hint("Former: hold pennen stille et øjeblik i slutningen af stregen."))
+
+            col.addView(sectionTitle("Symmetri"))
+            val symChips = ArrayList<ToolBtn>()
+            listOf("Fra", "Lodret", "Vandret", "Begge").forEachIndexed { i, t ->
+                symChips.add(chip(Icons.symmetry(), t, drawing.symmetry == i) {
+                    drawing.symmetry = i
+                    symChips.forEachIndexed { k, b -> b.selectedState = k == i }
+                    updateButtons()
+                })
+            }
+            col.addView(chipRow(*symChips.toTypedArray()))
+
+            col.addView(sectionTitle("Perspektiv"))
+            val pChips = ArrayList<ToolBtn>()
+            listOf("Fra", "1 punkt", "2 punkter").forEachIndexed { i, t ->
+                pChips.add(chip(Icons.perspective(), t, drawing.perspective == i) {
+                    drawing.perspective = i
+                    pChips.forEachIndexed { k, b -> b.selectedState = k == i }
+                    updateButtons()
+                })
+            }
+            col.addView(chipRow(*pChips.toTypedArray()))
+            col.addView(hint("Flyt de orange forsvindingspunkter med en finger."))
+
+            col.addView(sectionTitle("Visning"))
+            col.addView(chipRow(
+                btn(Icons.fitView(), "Tilpas") { drawing.fitToView() },
+                btn(Icons.fullscreen(), "Fuld skærm") { panel?.dismiss(); setFullscreen(true) }
+            ))
+        }
+    }
+
+    private fun showPaperPanel() {
+        showPanel(btnPaper, "Papir") { col ->
+            col.addView(sectionTitle("Type (denne side)"))
+            val swatches = ArrayList<PaperSwatch>()
+            var row = chipRow()
+            Paper.names.forEachIndexed { i, n ->
+                if (i == 4) { col.addView(row); row = chipRow() }
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                }
+                val sw = PaperSwatch(this, i, drawing.tone).apply { selectedState = drawing.paper == i }
+                swatches.add(sw)
+                cell.addView(sw, LinearLayout.LayoutParams(dp(96), dp(64)))
+                cell.addView(TextView(this).apply { text = n; textSize = 11f; gravity = Gravity.CENTER })
+                cell.setOnClickListener {
+                    drawing.paper = i
+                    prefs.defaultPaper = i
+                    swatches.forEachIndexed { k, s -> s.selectedState = k == i }
+                    updateButtons()
+                }
+                row.addView(cell)
+            }
+            col.addView(row)
+
+            col.addView(sectionTitle("Farve"))
+            val tones = ArrayList<ToneSwatch>()
+            val toneRow = chipRow()
+            Paper.toneNames.forEachIndexed { i, n ->
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                }
+                val t = ToneSwatch(this, i).apply { selectedState = drawing.tone == i }
+                tones.add(t)
+                cell.addView(t, LinearLayout.LayoutParams(dp(44), dp(44)))
+                cell.addView(TextView(this).apply { text = n; textSize = 11f; gravity = Gravity.CENTER })
+                cell.setOnClickListener {
+                    drawing.tone = i
+                    prefs.defaultTone = i
+                    tones.forEachIndexed { k, s -> s.selectedState = k == i }
+                    showPaperPanel() // genopfrisk prøverne i den nye farve
+                }
+                toneRow.addView(cell)
+            }
+            col.addView(toneRow)
+            col.addView(switch("Papirstruktur", drawing.texture) {
+                drawing.texture = it; prefs.texture = it
+            })
+        }
+    }
+
+    private fun showMorePanel() {
+        showPanel(btnMore, "Mere") { col ->
+            col.addView(sectionTitle("Notesbog"))
+            col.addView(chipRow(
+                btn(Icons.book(), "Ny notesbog") { panel?.dismiss(); newNotebook() },
+                btn(Icons.image(), "Foto som underlag") { panel?.dismiss(); pickImage() },
+                btn(Icons.import(), "Importér PDF") { panel?.dismiss(); pickPdf() }
+            ))
+            col.addView(sectionTitle("Visning"))
+            col.addView(chipRow(
+                btn(Icons.fitView(), "Tilpas") { drawing.fitToView() },
+                btn(Icons.fullscreen(), "Fuld skærm") { panel?.dismiss(); setFullscreen(true) }
+            ))
+            col.addView(sectionTitle("App"))
+            col.addView(chipRow(
+                btn(Icons.settings(), "Indstillinger") { panel?.dismiss(); showSettings() }
+            ))
+        }
     }
 
     // ---------- Favoritter ----------
 
-    private fun favLabel(s: String?): String {
-        if (s == null) return "+"
-        val f = s.split(";")
-        if (f.size < 4) return "+"
+    private fun favVisual(s: String?): Pair<Icon, String> {
+        val f = s?.split(";")
+        if (f == null || f.size < 4) return Icons.add() to "Tom"
         val size = f[2].toFloatOrNull()?.roundToInt() ?: 0
         return when (f[0].toIntOrNull()) {
-            ToolId.ERASER -> "Visk $size"
-            ToolId.SMUDGE -> "Udtv $size"
-            else -> "${HARDNESSES.getOrNull(f[1].toIntOrNull() ?: 1)?.name ?: "HB"} $size"
+            ToolId.ERASER -> Icons.eraser() to "Visk $size"
+            ToolId.SMUDGE -> Icons.smudge() to "Udtv $size"
+            else -> {
+                val h = (f[1].toIntOrNull() ?: 1).coerceIn(0, HARDNESSES.size - 1)
+                Icons.tip(TIP_GRAYS[h]) to "${HARDNESSES[h].name} · $size"
+            }
         }
     }
 
     private fun saveFav(i: Int) {
-        val size = when (drawing.tool) {
+        val t = if (drawing.tool == ToolId.LASSO) ToolId.PENCIL else drawing.tool
+        val size = when (t) {
             ToolId.ERASER -> drawing.eraserSize
             ToolId.SMUDGE -> drawing.smudgeSize
             else -> drawing.pencilSize
         }
-        prefs.setFav(i, "${drawing.tool};${drawing.hardness};$size;${drawing.tiltStrength}")
+        prefs.setFav(i, "$t;${drawing.hardness};$size;${drawing.tiltStrength}")
         toast("Favorit ${i + 1} gemt")
-        buildOptions()
     }
 
     private fun applyFav(i: Int) {
@@ -335,149 +704,30 @@ class MainActivity : BaseExportActivity() {
         selectTool(t)
     }
 
-    private fun buildOptions() {
-        optionsRow.removeAllViews()
-        optionsRow.addView(label("Favoritter"))
-        for (i in 0 until 4) {
-            optionsRow.addView(toolButton(favLabel(prefs.getFav(i))) { applyFav(i) }.apply {
-                minWidth = dp(64)
-                setOnLongClickListener { saveFav(i); true }
-            })
-        }
-        optionsRow.addView(separator())
-        when (drawing.tool) {
-            ToolId.PENCIL -> {
-                HARDNESSES.forEachIndexed { i, h ->
-                    optionsRow.addView(toolButton(h.name) {
-                        drawing.hardness = i
-                        prefs.hardness = i
-                        buildOptions()
-                    }.apply {
-                        minWidth = dp(48)
-                        setBackgroundColor(if (drawing.hardness == i) selectedBg else Color.TRANSPARENT)
-                    })
-                }
-                slider("Størrelse", 2f, 30f, drawing.pencilSize, { "%.0f".format(it) }) {
-                    drawing.pencilSize = it; prefs.pencilSize = it
-                }.forEach { optionsRow.addView(it) }
-                slider("Skravering", 0f, 1f, drawing.tiltStrength, ::tiltLabel) {
-                    drawing.tiltStrength = it; prefs.tiltStrength = it
-                }.forEach { optionsRow.addView(it) }
-            }
-            ToolId.ERASER -> {
-                slider("Størrelse", 8f, 150f, drawing.eraserSize, { "%.0f".format(it) }) {
-                    drawing.eraserSize = it; prefs.eraserSize = it
-                }.forEach { optionsRow.addView(it) }
-            }
-            ToolId.LASSO -> {
-                val has = drawing.hasSelection
-                listOf(
-                    toolButton("Kopiér") { drawing.copySelection() },
-                    toolButton("Slet markering") { drawing.deleteSelection() },
-                    toolButton("Færdig") { drawing.commitSelection() }
-                ).forEach {
-                    it.isEnabled = has
-                    it.alpha = if (has) 1f else 0.35f
-                    optionsRow.addView(it)
-                }
-                optionsRow.addView(label(
-                    if (has) "Træk indeni = flyt · hjørner = skalér · håndtag = drej"
-                    else "Tegn en ring om det, du vil flytte"
-                ))
-            }
-            ToolId.SMUDGE -> {
-                slider("Størrelse", 10f, 150f, drawing.smudgeSize, { "%.0f".format(it) }) {
-                    drawing.smudgeSize = it; prefs.smudgeSize = it
-                }.forEach { optionsRow.addView(it) }
-                slider("Styrke", 0.1f, 1f, drawing.smudgeStrength, { "${(it * 100).roundToInt()} %" }) {
-                    drawing.smudgeStrength = it; prefs.smudgeStrength = it
-                }.forEach { optionsRow.addView(it) }
-            }
-        }
-        optionsRow.addView(TextView(this).apply {
-            text = "   Favorit: tryk = brug, hold = gem  ·  2 fingre: tryk = fortryd  ·  3 fingre: gendan"
-            setTextColor(0xFF888888.toInt())
-            textSize = 13f
-        })
-    }
-
-    private fun updateButtons() {
-        btnPencil.setBackgroundColor(if (drawing.tool == ToolId.PENCIL) selectedBg else Color.TRANSPARENT)
-        btnEraser.setBackgroundColor(if (drawing.tool == ToolId.ERASER) selectedBg else Color.TRANSPARENT)
-        btnSmudge.setBackgroundColor(if (drawing.tool == ToolId.SMUDGE) selectedBg else Color.TRANSPARENT)
-        btnLasso.setBackgroundColor(if (drawing.tool == ToolId.LASSO) selectedBg else Color.TRANSPARENT)
-        btnSym.text = "Symmetri: " + listOf("fra", "lodret", "vandret", "begge")[drawing.symmetry]
-        btnSym.setBackgroundColor(if (drawing.symmetry != 0) selectedBg else Color.TRANSPARENT)
-        btnPersp.text = "Perspektiv: " + listOf("fra", "1 punkt", "2 punkter")[drawing.perspective]
-        btnPersp.setBackgroundColor(if (drawing.perspective != 0) selectedBg else Color.TRANSPARENT)
-        btnRef.setBackgroundColor(if (refWindow != null) selectedBg else Color.TRANSPARENT)
-        btnRuler.setBackgroundColor(if (drawing.rulerVisible) selectedBg else Color.TRANSPARENT)
-        btnLayer.text = if (drawing.activeLayer == DrawingView.SKETCH) "Lag: Skitse" else "Lag: Rent"
-        btnLayer.setBackgroundColor(if (drawing.activeLayer == DrawingView.SKETCH) 0xFFCFE0F5.toInt() else Color.TRANSPARENT)
-        btnSketch.text = if (drawing.sketchVisible) "Skitse: vist" else "Skitse: skjult"
-        btnSketch.setBackgroundColor(if (drawing.sketchVisible) Color.TRANSPARENT else 0xFFFFE2B8.toInt())
-        btnUndo.isEnabled = drawing.canUndo
-        btnUndo.alpha = if (drawing.canUndo) 1f else 0.35f
-        btnRedo.isEnabled = drawing.canRedo
-        btnRedo.alpha = if (drawing.canRedo) 1f else 0.35f
-        btnPaper.text = "Papir: ${Paper.names[drawing.paper]}"
-        val n = nb?.pages?.size ?: 1
-        btnPage.text = "Side ${pageIndex + 1}/$n"
-        btnPrev.alpha = if (pageIndex > 0) 1f else 0.35f
-        btnNext.alpha = if (pageIndex < n - 1) 1f else 0.35f
-    }
-
-    private fun showPaperMenu() {
-        val menu = PopupMenu(this, btnPaper)
-        Paper.names.forEachIndexed { i, n ->
-            menu.menu.add(1, i, i, (if (drawing.paper == i) "✓ " else "    ") + n)
-        }
-        Paper.toneNames.forEachIndexed { i, n ->
-            menu.menu.add(2, 100 + i, 100 + i, (if (drawing.tone == i) "✓ " else "    ") + "Farve: $n")
-        }
-        menu.menu.add(3, 200, 200, (if (drawing.texture) "✓ " else "    ") + "Papirstruktur")
-        menu.setOnMenuItemClickListener {
-            when {
-                it.itemId < 100 -> { drawing.paper = it.itemId; prefs.defaultPaper = it.itemId }
-                it.itemId < 200 -> { drawing.tone = it.itemId - 100; prefs.defaultTone = it.itemId - 100 }
-                else -> { drawing.texture = !drawing.texture; prefs.texture = drawing.texture }
-            }
-            updateButtons()
-            true
-        }
-        menu.show()
-    }
-
-    private fun cycleSymmetry() {
-        drawing.symmetry = (drawing.symmetry + 1) % 4
-        updateButtons()
-    }
-
-    private fun cyclePerspective() {
-        drawing.perspective = (drawing.perspective + 1) % 3
-        if (drawing.perspective == 1) toast("Træk i det orange punkt med en finger for at flytte det")
-        updateButtons()
-    }
-
     // ---------- Hurtigmenu ----------
 
     private fun showQuickMenu(x: Float, y: Float) {
         closeQuickMenu()
+        panel?.dismiss()
         val loc = IntArray(2)
         drawing.getLocationInWindow(loc)
         val floc = IntArray(2)
         frame.getLocationInWindow(floc)
         val fx = x + loc[0] - floc[0]
         val fy = y + loc[1] - floc[1]
-        val items = listOf<Pair<String, () -> Unit>>(
-            "Blyant" to { selectTool(ToolId.PENCIL) },
-            "Viskelæder" to { selectTool(ToolId.ERASER) },
-            "Udtvær" to { selectTool(ToolId.SMUDGE) },
-            "Markér" to { selectTool(ToolId.LASSO) },
-            "Fortryd" to { drawing.undo() },
-            "Gendan" to { drawing.redo() },
-            "Skift lag" to { toggleLayer() },
-            "Skitse ±" to { toggleSketchVisible() }
+        val h = drawing.hardness.coerceIn(0, HARDNESSES.size - 1)
+        val items = listOf(
+            RadialItem("Blyant", Icons.pencil()) { selectTool(ToolId.PENCIL) },
+            RadialItem("Spids", Icons.tip(TIP_GRAYS[h])) { selectTool(ToolId.PENCIL); showTipPanel() },
+            RadialItem("Viskelæder", Icons.eraser()) { selectTool(ToolId.ERASER) },
+            RadialItem("Udtvær", Icons.smudge()) { selectTool(ToolId.SMUDGE) },
+            RadialItem("Markér", Icons.lasso()) { selectTool(ToolId.LASSO) },
+            RadialItem("Fortryd", Icons.undo()) { drawing.undo() },
+            RadialItem("Gendan", Icons.redo()) { drawing.redo() },
+            RadialItem(if (drawing.activeLayer == DrawingView.SKETCH) "→ Rent" else "→ Skitse", Icons.layers()) { toggleLayer() },
+            RadialItem(if (drawing.sketchVisible) "Skjul skitse" else "Vis skitse",
+                if (drawing.sketchVisible) Icons.eyeOff() else Icons.eye()) { toggleSketchVisible() },
+            RadialItem("Favorit 1", favVisual(prefs.getFav(0)).first) { applyFav(0) }
         )
         val m = RadialMenu(this, fx, fy, items) { closeQuickMenu() }
         quickMenu = m
@@ -521,6 +771,7 @@ class MainActivity : BaseExportActivity() {
         refWindow = w
         prefs.refVisible = true
         prefs.refUri?.let { loadReference(Uri.parse(it)) }
+        updateButtons()
     }
 
     @Suppress("DEPRECATION")
@@ -561,7 +812,6 @@ class MainActivity : BaseExportActivity() {
         savePage()
         val copy = m.copy()
         val pid = m.pages[pageIndex].id
-        // Sørg for at notesbogen findes på disken, før oversigten åbner
         io.execute {
             store.writeMeta(copy)
             runOnUiThread {
@@ -574,11 +824,14 @@ class MainActivity : BaseExportActivity() {
         }
     }
 
+    // ---------- Små skift ----------
+
     private fun toggleLayer() {
         drawing.activeLayer = if (drawing.activeLayer == DrawingView.INK) DrawingView.SKETCH else DrawingView.INK
         if (drawing.activeLayer == DrawingView.SKETCH && !drawing.sketchVisible) {
             drawing.sketchVisible = true; prefs.sketchVisible = true
         }
+        toast(if (drawing.activeLayer == DrawingView.SKETCH) "Tegner på skitselaget" else "Tegner på det rene lag")
         updateButtons()
     }
 
@@ -586,7 +839,7 @@ class MainActivity : BaseExportActivity() {
         drawing.sketchVisible = !drawing.sketchVisible
         prefs.sketchVisible = drawing.sketchVisible
         if (!drawing.sketchVisible && drawing.activeLayer == DrawingView.SKETCH) {
-            drawing.activeLayer = DrawingView.INK // tegn ikke på et skjult lag
+            drawing.activeLayer = DrawingView.INK
         }
         updateButtons()
     }
@@ -614,9 +867,6 @@ class MainActivity : BaseExportActivity() {
             }
         }
     }
-
-    private fun tiltLabel(v: Float): String =
-        if (v < 0.01f) "Fra" else "${(v * 100).roundToInt()} %"
 
     // =====================================================================
     // Notesbøger og sider
@@ -816,53 +1066,8 @@ class MainActivity : BaseExportActivity() {
             .show()
     }
 
-    private fun showLayerDialog() {
-        val col = dialogColumn()
-        col.addView(header("Tegn på"))
-        val group = RadioGroup(this)
-        group.addView(RadioButton(this).apply { id = 200; text = "Rent lag"; textSize = 15f })
-        group.addView(RadioButton(this).apply { id = 201; text = "Skitselag (under det rene)"; textSize = 15f })
-        group.check(if (drawing.activeLayer == DrawingView.SKETCH) 201 else 200)
-        group.setOnCheckedChangeListener { _, id ->
-            drawing.activeLayer = if (id == 201) DrawingView.SKETCH else DrawingView.INK
-            updateButtons()
-        }
-        col.addView(group)
-
-        col.addView(header("Skitselag"))
-        col.addView(switch("Vis skitselag", drawing.sketchVisible) {
-            drawing.sketchVisible = it; prefs.sketchVisible = it
-            updateButtons()
-        })
-        col.addView(switch("Vis skitsen i blå", drawing.sketchBlue) {
-            drawing.sketchBlue = it; prefs.sketchBlue = it
-        })
-        col.addView(row(slider("Synlighed", 0.1f, 1f, drawing.sketchOpacity, { "${(it * 100).roundToInt()} %" }) {
-            drawing.sketchOpacity = it; prefs.sketchOpacity = it
-        }))
-        col.addView(row(listOf(
-            toolButton("Ryd skitselag") { drawing.clearLayer(DrawingView.SKETCH) },
-            toolButton("Ryd rent lag") { drawing.clearLayer(DrawingView.INK) }
-        )))
-        col.addView(hint("Begge kan fortrydes med Fortryd."))
-
-        col.addView(header("Underlag (foto eller PDF-side)"))
-        if (drawing.hasUnderlay) {
-            col.addView(row(slider("Styrke", 0.05f, 1f, drawing.underAlpha, { "${(it * 100).roundToInt()} %" }) {
-                drawing.underAlpha = it
-            }))
-        } else {
-            col.addView(hint("Siden har intet underlag."))
-        }
-        col.addView(row(listOf(
-            toolButton("Importér foto…") { pickImage() },
-            toolButton("Fjern underlag") { drawing.removeUnderlay() }
-        )))
-        showDialog("Lag", col)
-    }
-
     private fun showImportMenu() {
-        val menu = PopupMenu(this, btnImport)
+        val menu = PopupMenu(this, btnMore)
         menu.menu.add(0, 0, 0, "Foto som underlag på denne side")
         menu.menu.add(0, 1, 1, "PDF som ny notesbog (fx arbejdsark)")
         menu.setOnMenuItemClickListener {
@@ -1189,7 +1394,7 @@ class MainActivity : BaseExportActivity() {
         col.addView(header("Skravering (pennen holdt skråt)"))
         col.addView(row(slider("Styrke", 0f, 1f, drawing.tiltStrength, ::tiltLabel) {
             drawing.tiltStrength = it; prefs.tiltStrength = it
-            buildOptions()
+            refreshTip()
         }))
         col.addView(hint("Hvor meget stregen bliver bredere og lysere, når pennen hælder. 0 = slået fra."))
         col.addView(row(slider("Starter ved", 20f, 70f, drawing.tiltStartDeg, { "${it.roundToInt()}°" }) {
@@ -1206,14 +1411,14 @@ class MainActivity : BaseExportActivity() {
         })
 
         col.addView(header("Hurtigmenu"))
-        col.addView(hint("Hold en finger stille på papiret i et halvt sekund for at åbne den runde menu."))
+        col.addView(hint("Åbnes ved at trykke på pennens sideknap (se nedenfor) eller ved at holde en finger stille på papiret i et halvt sekund."))
         col.addView(switch("Åbn også menuen, når pennen holdes stille i luften (1 sek.)", drawing.hoverMenuEnabled) {
             drawing.hoverMenuEnabled = it; prefs.hoverMenu = it
         })
 
         col.addView(header("Pennens sideknap"))
         val group = RadioGroup(this)
-        listOf("Hold inde = viskelæder", "Hold inde = udtvær", "Ingen funktion").forEachIndexed { i, s ->
+        listOf("Hold inde = viskelæder", "Hold inde = udtvær", "Ingen funktion", "Tryk = åbn hurtigmenu").forEachIndexed { i, s ->
             group.addView(RadioButton(this).apply { id = 100 + i; text = s; textSize = 15f })
         }
         group.check(100 + drawing.sideButtonMode)

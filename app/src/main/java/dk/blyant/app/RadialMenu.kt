@@ -13,17 +13,19 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
+class RadialItem(val label: String, val icon: Icon?, val action: () -> Unit)
+
 /** Rund hurtigmenu. Tryk (eller træk og slip) på et felt; tryk udenfor for at lukke. */
 class RadialMenu(
     context: Context,
     private var cx: Float,
     private var cy: Float,
-    private val items: List<Pair<String, () -> Unit>>,
+    private val items: List<RadialItem>,
     private val onClose: () -> Unit
 ) : View(context) {
 
     private val d = resources.displayMetrics.density
-    private val outer = 150f * d
+    private val outer = 165f * d
     private val inner = 46f * d
     private var hovered = -1
 
@@ -34,7 +36,7 @@ class RadialMenu(
         color = 0xFFB8B8B8.toInt(); style = Paint.Style.STROKE; strokeWidth = 1.5f * d
     }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF1A1A1A.toInt(); textSize = 14f * d; textAlign = Paint.Align.CENTER
+        color = 0xFF1A1A1A.toInt(); textSize = 12f * d; textAlign = Paint.Align.CENTER
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -61,8 +63,17 @@ class RadialMenu(
             val mid = Math.toRadians((start + sweep / 2).toDouble())
             val r = (outer + inner) / 2
             val tx = cx + r * cos(mid).toFloat()
-            val ty = cy + r * sin(mid).toFloat() + text.textSize / 3
-            c.drawText(items[i].first, tx, ty, text)
+            val my = cy + r * sin(mid).toFloat()
+            val ic = items[i].icon
+            if (ic != null) {
+                val s = (24 * d).toInt()
+                ic.color = if (i == hovered) 0xFF1F4F85.toInt() else 0xFF2B2B2B.toInt()
+                ic.setBounds((tx - s / 2).toInt(), (my - s + 2 * d).toInt(), (tx + s / 2).toInt(), (my + 2 * d).toInt())
+                ic.draw(c)
+                c.drawText(items[i].label, tx, my + text.textSize + 4 * d, text)
+            } else {
+                c.drawText(items[i].label, tx, my + text.textSize / 3, text)
+            }
         }
         c.drawCircle(cx, cy, inner - 6 * d, slice)
         c.drawText("×", cx, cy + text.textSize / 2, text)
@@ -85,7 +96,7 @@ class RadialMenu(
             MotionEvent.ACTION_UP -> {
                 val i = indexAt(e.x, e.y)
                 onClose()
-                if (i >= 0) items[i].second()
+                if (i >= 0) items[i].action()
             }
             MotionEvent.ACTION_CANCEL -> onClose()
         }
