@@ -18,7 +18,13 @@ import java.util.concurrent.Executors
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
-class PageMeta(val id: String, var paper: Int, var hasUnder: Boolean, var underAlpha: Float)
+class PageMeta(
+    val id: String,
+    var paper: Int,
+    var hasUnder: Boolean,
+    var underAlpha: Float,
+    var tone: Int = 0
+)
 
 class NotebookMeta(
     val id: String,
@@ -30,7 +36,7 @@ class NotebookMeta(
 ) {
     fun copy() = NotebookMeta(
         id, title, width, height, updated,
-        pages.map { PageMeta(it.id, it.paper, it.hasUnder, it.underAlpha) }.toMutableList()
+        pages.map { PageMeta(it.id, it.paper, it.hasUnder, it.underAlpha, it.tone) }.toMutableList()
     )
 
     fun toJson(): String {
@@ -39,6 +45,7 @@ class NotebookMeta(
             arr.put(
                 JSONObject().put("id", it.id).put("paper", it.paper)
                     .put("under", it.hasUnder).put("underAlpha", it.underAlpha.toDouble())
+                    .put("tone", it.tone)
             )
         }
         return JSONObject().put("w", width).put("h", height).put("title", title)
@@ -52,7 +59,7 @@ class NotebookMeta(
                 val p = arr.getJSONObject(it)
                 PageMeta(
                     p.getString("id"), p.optInt("paper"), p.optBoolean("under"),
-                    p.optDouble("underAlpha", 0.5).toFloat()
+                    p.optDouble("underAlpha", 0.5).toFloat(), p.optInt("tone")
                 )
             }.toMutableList()
             return NotebookMeta(id, j.optString("title"), j.getInt("w"), j.getInt("h"), j.optLong("updated"), pages)
@@ -60,12 +67,31 @@ class NotebookMeta(
     }
 }
 
-class PageBitmaps(val ink: Bitmap, val sketch: Bitmap, val under: Bitmap?)
+class PageBitmaps(
+    val ink: Bitmap,
+    val sketch: Bitmap,
+    val under: Bitmap?,
+    val baseInk: Bitmap? = null,
+    val baseSketch: Bitmap? = null,
+    val actions: List<Action> = emptyList()
+) {
+    fun recycle() {
+        ink.recycle(); sketch.recycle(); under?.recycle(); baseInk?.recycle(); baseSketch?.recycle()
+    }
+}
 
 /** underState: 0 = uændret, 1 = nyt underlag, 2 = underlag fjernet. */
-class PageSnapshot(val ink: Bitmap, val sketch: Bitmap, val under: Bitmap?, val underState: Int) {
+class PageSnapshot(
+    val ink: Bitmap,
+    val sketch: Bitmap,
+    val under: Bitmap?,
+    val underState: Int,
+    val baseInk: Bitmap?,
+    val baseSketch: Bitmap?,
+    val actions: List<Action>
+) {
     fun recycle() {
-        ink.recycle(); sketch.recycle(); under?.recycle()
+        ink.recycle(); sketch.recycle(); under?.recycle(); baseInk?.recycle(); baseSketch?.recycle()
     }
 }
 
@@ -155,11 +181,28 @@ class DrawingStore(ctx: Context) {
         return BitmapFactory.decodeFile(f.path, opts)
     }
 
-    fun loadPage(id: String, w: Int, h: Int, pid: String, hasUnder: Boolean): PageBitmaps {
+    fun loadPage(id: String, w: Int, h: Int, pid: String, hasUnder: Boolean, withHistory: Boolean = false): PageBitmaps {
         val pd = pageDir(id, pid)
         val ink = decodeMutable(File(pd, "ink.png")) ?: blank(w, h)
         val sketch = decodeMutable(File(pd, "sketch.png")) ?: blank(w, h)
         val under = if (hasUnder) decodeMutable(File(pd, "under.jpg")) else null
+        if (withHistory) {
+            val hf = File(pd, "history.bin")
+            val bi = File(pd, "base_ink.png")
+            val bs = File(pd, "base_sketch.png")
+            if (hf.exists() && bi.exists() && bs.exists()) {
+                try {
+                    val actions = hf.inputStream().use { History.read(it) }
+                    val baseInk = BitmapFactory.decodeFile(bi.path)
+                    val baseSketch = BitmapFactory.decodeFile(bs.path)
+                    if (actions.isNotEmpty() && baseInk != null && baseSketch != null) {
+                        return PageBitmaps(ink, sketch, under, baseInk, baseSketch, actions)
+                    }
+                    baseInk?.recycle(); baseSketch?.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
         return PageBitmaps(ink, sketch, under)
     }
 
@@ -174,8 +217,52 @@ class DrawingStore(ctx: Context) {
             }
             2 -> File(pd, "under.jpg").delete()
         }
+        // Fortrydhistorik
+        if (snap.actions.isEmpty()) {
+            File(pd, "history.bin").delete()
+            File(pd, "base_ink.png").delete()
+            File(pd, "base_sketch.png").delete()
+        } else {
+            snap.baseInk?.let { b -> writeAtomic(File(pd, "base_ink.png")) { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            snap.baseSketch?.let { b -> writeAtomic(File(pd, "base_sketch.png")) { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            writeAtomic(File(pd, "history.bin")) { History.write(it, snap.actions) }
+        }
         writeMeta(m)
+        writePageThumb(m, p)
         if (index == 0) writeThumb(m)
+    }
+
+    // ---------- Sideminiaturer og sideoperationer ----------
+
+    private fun writePageThumb(m: NotebookMeta, p: PageMeta): Bitmap {
+        val full = renderPage(m, p, RenderOpts(true, true, true, false, 0.6f, true), false)
+        val tw = 320
+        val th = (full.height.toLong() * tw / full.width).toInt().coerceAtLeast(1)
+        val t = Bitmap.createScaledBitmap(full, tw, th, true)
+        full.recycle()
+        writeAtomic(File(pageDir(m.id, p.id), "thumb.png")) { t.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return t
+    }
+
+    fun pageThumb(m: NotebookMeta, p: PageMeta): Bitmap? = try {
+        BitmapFactory.decodeFile(File(pageDir(m.id, p.id), "thumb.png").path) ?: writePageThumb(m, p)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Kopierer siden ind lige efter sig selv (uden fortrydhistorik). Returnerer den nye side. */
+    fun duplicatePage(m: NotebookMeta, index: Int): PageMeta? {
+        val p = m.pages.getOrNull(index) ?: return null
+        val np = PageMeta(newPageId(), p.paper, p.hasUnder, p.underAlpha, p.tone)
+        val src = pageDir(m.id, p.id)
+        val dst = pageDir(m.id, np.id).apply { mkdirs() }
+        listOf("ink.png", "sketch.png", "under.jpg", "thumb.png").forEach { n ->
+            val f = File(src, n)
+            if (f.exists()) f.copyTo(File(dst, n), overwrite = true)
+        }
+        m.pages.add(index + 1, np)
+        writeMeta(m)
+        return np
     }
 
     fun saveUnder(id: String, pid: String, bmp: Bitmap) {
@@ -188,16 +275,16 @@ class DrawingStore(ctx: Context) {
         writeThumb(m)
     }
 
-    fun renderPage(m: NotebookMeta, p: PageMeta, opts: RenderOpts): Bitmap {
+    fun renderPage(m: NotebookMeta, p: PageMeta, opts: RenderOpts, texture: Boolean): Bitmap {
         val pb = loadPage(m.id, m.width, m.height, p.id, p.hasUnder)
-        val out = Paper.renderPage(pb.ink, pb.sketch, pb.under, p.underAlpha, p.paper, opts)
-        pb.ink.recycle(); pb.sketch.recycle(); pb.under?.recycle()
+        val out = Paper.renderPage(pb.ink, pb.sketch, pb.under, p.underAlpha, p.paper, p.tone, texture, opts)
+        pb.recycle()
         return out
     }
 
     fun writeThumb(m: NotebookMeta) {
         val p = m.pages.firstOrNull() ?: return
-        val full = renderPage(m, p, RenderOpts(true, true, true, false, 0.6f, true))
+        val full = renderPage(m, p, RenderOpts(true, true, true, false, 0.6f, true), false)
         val tw = 480
         val th = (full.height.toLong() * tw / full.width).toInt().coerceAtLeast(1)
         val t = Bitmap.createScaledBitmap(full, tw, th, true)
@@ -269,6 +356,15 @@ class Prefs(ctx: Context) {
     var autoFolder by StringPref("autoFolder")
     var currentId by StringPref("currentId")
     var defaultPaper by IntPref("defaultPaper", Paper.PLAIN)
+    var defaultTone by IntPref("defaultTone", 0)
+    var texture by BoolPref("texture", false)
+    var hoverMenu by BoolPref("hoverMenu", false)
+    var refUri by StringPref("refUri")
+    var refVisible by BoolPref("refVisible", false)
+    var refX by IntPref("refX", -1)
+    var refY by IntPref("refY", -1)
+    var refW by IntPref("refW", -1)
+    var refH by IntPref("refH", -1)
 
     fun getFav(i: Int): String? = sp.getString("fav$i", null)
     fun setFav(i: Int, v: String?) = sp.edit().putString("fav$i", v).apply()

@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
@@ -19,6 +20,7 @@ object ToolId {
     const val PENCIL = 0
     const val ERASER = 1
     const val SMUDGE = 2
+    const val LASSO = 3
 }
 
 /** Blyanthårdhed: hårde blyanter er lyse og kornede, bløde er mørke og fyldige. */
@@ -39,17 +41,21 @@ val HARDNESSES = listOf(
     Hardness("6B", 1.60f, 14, 138, 0.06f, 0x0D0D0D),
 )
 
-/** Én streg: punkter med tryk, hældning og retning (i tegningens koordinater). */
+/**
+ * Én streg: punkter med tryk, hældning og retning (i sidens koordinater).
+ * sym: 0 = ingen, 1 = spejl om lodret akse, 2 = om vandret akse, 3 = begge.
+ */
 class Stroke(
     val tool: Int,
     val size: Float,
     val hardness: Int,
     val strength: Float,
     val seed: Long,
-    /** Skravering: 0 = fra, 1 = fuld effekt. */
     val tiltStrength: Float = 0.5f,
-    /** Hældning (radianer) hvor skraveringen begynder. */
-    val tiltStart: Float = 0.87f
+    val tiltStart: Float = 0.87f,
+    val sym: Int = 0,
+    val axisX: Float = 0f,
+    val axisY: Float = 0f
 ) {
     var xs = FloatArray(128)
         private set
@@ -84,8 +90,6 @@ class PencilBrush {
     val eraser = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
     private fun makeGraphite(h: Hardness, i: Int): Paint {
-        // Papirkorn: en flise med tilfældig dækning, låst til papiret,
-        // så grafitten "fanger" på toppene og springer hullerne over.
         val n = 128
         val rnd = Random(7 + i)
         val px = IntArray(n * n) {
@@ -116,7 +120,6 @@ class StrokePainter(
     private val hardIdx = s.hardness.coerceIn(0, HARDNESSES.size - 1)
     private val hard = HARDNESSES[hardIdx]
 
-    // Udtværing
     private var bufR = 0
     private var buf: Bitmap? = null
     private var bufCanvas: Canvas? = null
@@ -167,11 +170,19 @@ class StrokePainter(
     }
 
     private fun dab(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
-        when (s.tool) {
-            ToolId.ERASER -> c.drawCircle(x, y, radius(p), brush.eraser)
-            ToolId.SMUDGE -> smudge(c, x, y, p)
-            else -> pencil(c, x, y, p, tilt, orient)
+        if (s.tool == ToolId.SMUDGE) {
+            smudge(c, x, y, p)
+            return
         }
+        one(c, x, y, p, tilt, orient)
+        if (s.sym and 1 != 0) one(c, 2 * s.axisX - x, y, p, tilt, -orient)
+        if (s.sym and 2 != 0) one(c, x, 2 * s.axisY - y, p, tilt, (PI - orient).toFloat())
+        if (s.sym == 3) one(c, 2 * s.axisX - x, 2 * s.axisY - y, p, tilt, (orient + PI).toFloat())
+    }
+
+    private fun one(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
+        if (s.tool == ToolId.ERASER) c.drawCircle(x, y, radius(p), brush.eraser)
+        else pencil(c, x, y, p, tilt, orient)
     }
 
     private fun pencil(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
@@ -179,7 +190,7 @@ class StrokePainter(
         val ta = tiltAmount(tilt)
         val paint = brush.graphite[hardIdx]
         var a = hard.alphaMin + (hard.alphaMax - hard.alphaMin) * p
-        a *= (1f - 0.55f * ta) // skrå blyant = bredere, men lysere (skravering)
+        a *= (1f - 0.55f * ta)
         paint.alpha = a.toInt().coerceIn(0, 255)
         val cx = x + (rnd.nextFloat() - 0.5f) * r * 0.35f
         val cy = y + (rnd.nextFloat() - 0.5f) * r * 0.35f
@@ -196,7 +207,6 @@ class StrokePainter(
 
     private fun smudge(c: Canvas, x: Float, y: Float, p: Float) {
         if (buf == null) {
-            // Første aftryk: saml grafit op under fingeren.
             bufR = ceil(s.size).toInt() + 2
             val b = Bitmap.createBitmap(bufR * 2, bufR * 2, Bitmap.Config.ARGB_8888)
             buf = b
@@ -220,7 +230,6 @@ class StrokePainter(
         smudgePaint.shader = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
         smudgePaint.alpha = (strength * 255).toInt()
         c.drawCircle(x, y, r, smudgePaint)
-        // Bland lidt af det, der ligger her, ind i "fingeren".
         pickupPaint.alpha = 90
         bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupPaint)
     }

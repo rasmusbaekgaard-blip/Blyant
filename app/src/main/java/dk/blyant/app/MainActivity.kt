@@ -43,6 +43,8 @@ class MainActivity : BaseExportActivity() {
         const val REQ_GALLERY = 4720
         const val REQ_IMAGE = 4721
         const val REQ_PDF = 4722
+        const val REQ_PAGES = 4723
+        const val REQ_REF = 4724
     }
 
     private lateinit var prefs: Prefs
@@ -54,6 +56,7 @@ class MainActivity : BaseExportActivity() {
     private lateinit var btnPencil: Button
     private lateinit var btnEraser: Button
     private lateinit var btnSmudge: Button
+    private lateinit var btnLasso: Button
     private lateinit var btnUndo: Button
     private lateinit var btnRedo: Button
     private lateinit var btnPaper: Button
@@ -70,6 +73,13 @@ class MainActivity : BaseExportActivity() {
     private var pageIndex = 0
     private var loadToken = 0
     private var fullscreen = false
+    private lateinit var frame: FrameLayout
+    private lateinit var btnSym: Button
+    private lateinit var btnPersp: Button
+    private lateinit var btnRef: Button
+    private var quickMenu: RadialMenu? = null
+    private var refWindow: RefWindow? = null
+    private var refBitmap: Bitmap? = null
 
     private val selectedBg = 0xFFD2D2D2.toInt()
 
@@ -80,7 +90,10 @@ class MainActivity : BaseExportActivity() {
         buildUi()
         applyPrefs()
         applySystemBars()
-        drawing.doOnLayout { openInitial() }
+        drawing.doOnLayout {
+            openInitial()
+            if (prefs.refVisible) showReference()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -168,7 +181,7 @@ class MainActivity : BaseExportActivity() {
     }
 
     private fun buildUi() {
-        val frame = FrameLayout(this).apply { keepScreenOn = true }
+        frame = FrameLayout(this).apply { keepScreenOn = true }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.WHITE)
@@ -182,12 +195,16 @@ class MainActivity : BaseExportActivity() {
         btnPencil = toolButton("Blyant") { selectTool(ToolId.PENCIL) }
         btnEraser = toolButton("Viskelæder") { selectTool(ToolId.ERASER) }
         btnSmudge = toolButton("Udtvær") { selectTool(ToolId.SMUDGE) }
+        btnLasso = toolButton("Markér") { selectTool(ToolId.LASSO) }
         btnLayer = toolButton("Lag: Rent") { toggleLayer() }
         btnRuler = toolButton("Lineal") { toggleRuler() }
         btnSketch = toolButton("Skitse: vist") { toggleSketchVisible() }
         btnUndo = toolButton("Fortryd") { drawing.undo() }
         btnRedo = toolButton("Gendan") { drawing.redo() }
-        btnPaper = toolButton("Papir") { cyclePaper() }
+        btnPaper = toolButton("Papir…") { showPaperMenu() }
+        btnSym = toolButton("Symmetri: fra") { cycleSymmetry() }
+        btnPersp = toolButton("Perspektiv: fra") { cyclePerspective() }
+        btnRef = toolButton("Reference") { toggleReference() }
         btnExport = toolButton("Eksportér…") { showExportMenu() }
         btnImport = toolButton("Importér…") { showImportMenu() }
 
@@ -196,13 +213,17 @@ class MainActivity : BaseExportActivity() {
         row1.addView(separator())
         row1.addView(btnPrev); row1.addView(btnPage); row1.addView(btnNext)
         row1.addView(toolButton("+ Side") { addPageAfter() })
+        row1.addView(toolButton("Sider") { openPages() })
         row1.addView(separator())
-        row1.addView(btnPencil); row1.addView(btnEraser); row1.addView(btnSmudge)
+        row1.addView(btnPencil); row1.addView(btnEraser); row1.addView(btnSmudge); row1.addView(btnLasso)
         row1.addView(separator())
         row1.addView(btnLayer)
         row1.addView(btnSketch)
         row1.addView(toolButton("Lag…") { showLayerDialog() })
         row1.addView(btnRuler)
+        row1.addView(btnSym)
+        row1.addView(btnPersp)
+        row1.addView(btnRef)
         row1.addView(separator())
         row1.addView(btnUndo); row1.addView(btnRedo)
         row1.addView(toolButton("Ryd") { drawing.clearLayer() })
@@ -224,6 +245,8 @@ class MainActivity : BaseExportActivity() {
 
         drawing = DrawingView(this, null)
         drawing.onHistoryChanged = { updateButtons() }
+        drawing.onSelectionChanged = { if (drawing.tool == ToolId.LASSO) buildOptions() }
+        drawing.onQuickMenu = { x, y -> showQuickMenu(x, y) }
         col.addView(toolbars)
         col.addView(drawing, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         frame.addView(col)
@@ -257,6 +280,8 @@ class MainActivity : BaseExportActivity() {
         drawing.sketchVisible = prefs.sketchVisible
         drawing.sketchOpacity = prefs.sketchOpacity
         drawing.sketchBlue = prefs.sketchBlue
+        drawing.texture = prefs.texture
+        drawing.hoverMenuEnabled = prefs.hoverMenu
         selectTool(drawing.tool)
     }
 
@@ -344,6 +369,22 @@ class MainActivity : BaseExportActivity() {
                     drawing.eraserSize = it; prefs.eraserSize = it
                 }.forEach { optionsRow.addView(it) }
             }
+            ToolId.LASSO -> {
+                val has = drawing.hasSelection
+                listOf(
+                    toolButton("Kopiér") { drawing.copySelection() },
+                    toolButton("Slet markering") { drawing.deleteSelection() },
+                    toolButton("Færdig") { drawing.commitSelection() }
+                ).forEach {
+                    it.isEnabled = has
+                    it.alpha = if (has) 1f else 0.35f
+                    optionsRow.addView(it)
+                }
+                optionsRow.addView(label(
+                    if (has) "Træk indeni = flyt · hjørner = skalér · håndtag = drej"
+                    else "Tegn en ring om det, du vil flytte"
+                ))
+            }
             ToolId.SMUDGE -> {
                 slider("Størrelse", 10f, 150f, drawing.smudgeSize, { "%.0f".format(it) }) {
                     drawing.smudgeSize = it; prefs.smudgeSize = it
@@ -364,6 +405,12 @@ class MainActivity : BaseExportActivity() {
         btnPencil.setBackgroundColor(if (drawing.tool == ToolId.PENCIL) selectedBg else Color.TRANSPARENT)
         btnEraser.setBackgroundColor(if (drawing.tool == ToolId.ERASER) selectedBg else Color.TRANSPARENT)
         btnSmudge.setBackgroundColor(if (drawing.tool == ToolId.SMUDGE) selectedBg else Color.TRANSPARENT)
+        btnLasso.setBackgroundColor(if (drawing.tool == ToolId.LASSO) selectedBg else Color.TRANSPARENT)
+        btnSym.text = "Symmetri: " + listOf("fra", "lodret", "vandret", "begge")[drawing.symmetry]
+        btnSym.setBackgroundColor(if (drawing.symmetry != 0) selectedBg else Color.TRANSPARENT)
+        btnPersp.text = "Perspektiv: " + listOf("fra", "1 punkt", "2 punkter")[drawing.perspective]
+        btnPersp.setBackgroundColor(if (drawing.perspective != 0) selectedBg else Color.TRANSPARENT)
+        btnRef.setBackgroundColor(if (refWindow != null) selectedBg else Color.TRANSPARENT)
         btnRuler.setBackgroundColor(if (drawing.rulerVisible) selectedBg else Color.TRANSPARENT)
         btnLayer.text = if (drawing.activeLayer == DrawingView.SKETCH) "Lag: Skitse" else "Lag: Rent"
         btnLayer.setBackgroundColor(if (drawing.activeLayer == DrawingView.SKETCH) 0xFFCFE0F5.toInt() else Color.TRANSPARENT)
@@ -380,11 +427,151 @@ class MainActivity : BaseExportActivity() {
         btnNext.alpha = if (pageIndex < n - 1) 1f else 0.35f
     }
 
-    private fun cyclePaper() {
-        val next = (drawing.paper + 1) % Paper.names.size
-        drawing.paper = next
-        prefs.defaultPaper = next
+    private fun showPaperMenu() {
+        val menu = PopupMenu(this, btnPaper)
+        Paper.names.forEachIndexed { i, n ->
+            menu.menu.add(1, i, i, (if (drawing.paper == i) "✓ " else "    ") + n)
+        }
+        Paper.toneNames.forEachIndexed { i, n ->
+            menu.menu.add(2, 100 + i, 100 + i, (if (drawing.tone == i) "✓ " else "    ") + "Farve: $n")
+        }
+        menu.menu.add(3, 200, 200, (if (drawing.texture) "✓ " else "    ") + "Papirstruktur")
+        menu.setOnMenuItemClickListener {
+            when {
+                it.itemId < 100 -> { drawing.paper = it.itemId; prefs.defaultPaper = it.itemId }
+                it.itemId < 200 -> { drawing.tone = it.itemId - 100; prefs.defaultTone = it.itemId - 100 }
+                else -> { drawing.texture = !drawing.texture; prefs.texture = drawing.texture }
+            }
+            updateButtons()
+            true
+        }
+        menu.show()
+    }
+
+    private fun cycleSymmetry() {
+        drawing.symmetry = (drawing.symmetry + 1) % 4
         updateButtons()
+    }
+
+    private fun cyclePerspective() {
+        drawing.perspective = (drawing.perspective + 1) % 3
+        if (drawing.perspective == 1) toast("Træk i det orange punkt med en finger for at flytte det")
+        updateButtons()
+    }
+
+    // ---------- Hurtigmenu ----------
+
+    private fun showQuickMenu(x: Float, y: Float) {
+        closeQuickMenu()
+        val loc = IntArray(2)
+        drawing.getLocationInWindow(loc)
+        val floc = IntArray(2)
+        frame.getLocationInWindow(floc)
+        val fx = x + loc[0] - floc[0]
+        val fy = y + loc[1] - floc[1]
+        val items = listOf<Pair<String, () -> Unit>>(
+            "Blyant" to { selectTool(ToolId.PENCIL) },
+            "Viskelæder" to { selectTool(ToolId.ERASER) },
+            "Udtvær" to { selectTool(ToolId.SMUDGE) },
+            "Markér" to { selectTool(ToolId.LASSO) },
+            "Fortryd" to { drawing.undo() },
+            "Gendan" to { drawing.redo() },
+            "Skift lag" to { toggleLayer() },
+            "Skitse ±" to { toggleSketchVisible() }
+        )
+        val m = RadialMenu(this, fx, fy, items) { closeQuickMenu() }
+        quickMenu = m
+        frame.addView(m, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun closeQuickMenu() {
+        quickMenu?.let { frame.removeView(it) }
+        quickMenu = null
+    }
+
+    // ---------- Referencevindue ----------
+
+    private fun toggleReference() {
+        if (refWindow != null) {
+            frame.removeView(refWindow)
+            refWindow = null
+            refBitmap?.recycle(); refBitmap = null
+            prefs.refVisible = false
+        } else {
+            showReference()
+            if (prefs.refUri == null) pickReference()
+        }
+        updateButtons()
+    }
+
+    private fun showReference() {
+        if (refWindow != null) return
+        val w = RefWindow(this,
+            onPick = { pickReference() },
+            onClose = { toggleReference() },
+            onMoved = { x, y, ww, hh -> prefs.refX = x; prefs.refY = y; prefs.refW = ww; prefs.refH = hh }
+        )
+        val ww = if (prefs.refW > 0) prefs.refW else dp(360)
+        val hh = if (prefs.refH > 0) prefs.refH else dp(300)
+        val lp = FrameLayout.LayoutParams(ww, hh).apply {
+            leftMargin = if (prefs.refX >= 0) prefs.refX else (frame.width - ww - dp(16)).coerceAtLeast(0)
+            topMargin = if (prefs.refY >= 0) prefs.refY else dp(130)
+        }
+        frame.addView(w, lp)
+        refWindow = w
+        prefs.refVisible = true
+        prefs.refUri?.let { loadReference(Uri.parse(it)) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickReference() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
+        }
+        try { startActivityForResult(i, REQ_REF) } catch (e: Exception) { toast("Ingen filvælger fundet") }
+    }
+
+    private fun loadReference(uri: Uri) {
+        io.execute {
+            try {
+                val src = ImageDecoder.createSource(contentResolver, uri)
+                val img = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val longSide = max(info.size.width, info.size.height)
+                    decoder.setTargetSampleSize(max(1, longSide / 1600))
+                }
+                runOnUiThread {
+                    val w = refWindow
+                    if (w == null) img.recycle() else {
+                        refBitmap?.recycle()
+                        refBitmap = img
+                        w.setBitmap(img)
+                    }
+                }
+            } catch (e: Exception) {
+                toast("Kunne ikke vise referencebilledet")
+            }
+        }
+    }
+
+    // ---------- Sideoversigt ----------
+
+    private fun openPages() {
+        val m = nb ?: return
+        savePage()
+        val copy = m.copy()
+        val pid = m.pages[pageIndex].id
+        // Sørg for at notesbogen findes på disken, før oversigten åbner
+        io.execute {
+            store.writeMeta(copy)
+            runOnUiThread {
+                @Suppress("DEPRECATION")
+                startActivityForResult(
+                    Intent(this, PagesActivity::class.java).putExtra("notebook", copy.id).putExtra("page", pid),
+                    REQ_PAGES
+                )
+            }
+        }
     }
 
     private fun toggleLayer() {
@@ -457,7 +644,8 @@ class MainActivity : BaseExportActivity() {
         pageIndex = 0
         loadToken++
         prefs.currentId = m.id
-        drawing.setBlankPage(w, h, m.pages[0].paper)
+        m.pages[0].tone = prefs.defaultTone
+        drawing.setBlankPage(w, h, m.pages[0].paper, m.pages[0].tone)
         updateButtons()
     }
 
@@ -474,16 +662,16 @@ class MainActivity : BaseExportActivity() {
         val p = m.pages[pageIndex]
         val token = ++loadToken
         val id = m.id; val w = m.width; val h = m.height
-        val pid = p.id; val hasUnder = p.hasUnder; val paper = p.paper; val ua = p.underAlpha
+        val pid = p.id; val hasUnder = p.hasUnder; val paper = p.paper; val ua = p.underAlpha; val tone = p.tone
         drawing.locked = true
         updateButtons()
         io.execute {
-            val pb = store.loadPage(id, w, h, pid, hasUnder)
+            val pb = store.loadPage(id, w, h, pid, hasUnder, withHistory = true)
             runOnUiThread {
                 if (token != loadToken) {
-                    pb.ink.recycle(); pb.sketch.recycle(); pb.under?.recycle()
+                    pb.recycle()
                 } else {
-                    drawing.setPage(pb.ink, pb.sketch, pb.under, paper, ua)
+                    drawing.setPage(pb, paper, ua, tone)
                     updateButtons()
                 }
             }
@@ -497,6 +685,7 @@ class MainActivity : BaseExportActivity() {
         val p = m.pages[pageIndex]
         p.paper = drawing.paper
         p.underAlpha = drawing.underAlpha
+        p.tone = drawing.tone
         if (snap.underState == 1) p.hasUnder = true
         if (snap.underState == 2) p.hasUnder = false
         val copy = m.copy()
@@ -523,11 +712,11 @@ class MainActivity : BaseExportActivity() {
     private fun addPageAfter() {
         val m = nb ?: return
         savePage()
-        val p = PageMeta(store.newPageId(), drawing.paper, false, 0.5f)
+        val p = PageMeta(store.newPageId(), drawing.paper, false, 0.5f, drawing.tone)
         m.pages.add(pageIndex + 1, p)
         pageIndex++
         loadToken++
-        drawing.setBlankPage(m.width, m.height, p.paper)
+        drawing.setBlankPage(m.width, m.height, p.paper, p.tone)
         val copy = m.copy()
         io.execute { store.writeMeta(copy) }
         updateButtons()
@@ -822,6 +1011,37 @@ class MainActivity : BaseExportActivity() {
                 }
             }
             REQ_IMAGE -> data?.data?.let { if (resultCode == RESULT_OK) importImage(it) }
+            REQ_REF -> data?.data?.let { uri ->
+                if (resultCode == RESULT_OK) {
+                    try {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (_: Exception) {
+                    }
+                    prefs.refUri = uri.toString()
+                    showReference()
+                    loadReference(uri)
+                    updateButtons()
+                }
+            }
+            REQ_PAGES -> {
+                val m = nb
+                val pid = data?.getStringExtra("page")
+                if (m != null && data?.getBooleanExtra("changed", false) == true) {
+                    io.execute {
+                        val fresh = store.read(m.id)
+                        runOnUiThread {
+                            if (fresh != null) {
+                                drawing.dirty = false
+                                nb = null
+                                openNotebook(fresh, fresh.pages.indexOfFirst { it.id == pid }.coerceAtLeast(0))
+                            }
+                        }
+                    }
+                } else if (m != null && pid != null) {
+                    val idx = m.pages.indexOfFirst { it.id == pid }
+                    if (idx >= 0) goToPage(idx)
+                }
+            }
             REQ_PDF -> data?.data?.let { if (resultCode == RESULT_OK) importPdf(it) }
             REQ_TREE -> {
                 val uri = data?.data
@@ -867,12 +1087,13 @@ class MainActivity : BaseExportActivity() {
         savePage()
         val copy = m.copy()
         val opts = renderOpts()
+        val tex = drawing.texture
         val name = notebookName()
         io.execute {
             try {
                 val f = File(exportDir(true), "$name.pdf")
                 f.outputStream().use { out ->
-                    writePdf(out, copy.pages.map { p -> { store.renderPage(copy, p, opts) } })
+                    writePdf(out, copy.pages.map { p -> { store.renderPage(copy, p, opts, tex) } })
                 }
                 block(f, name)
             } catch (e: Exception) {
@@ -982,6 +1203,12 @@ class MainActivity : BaseExportActivity() {
         col.addView(header("Former"))
         col.addView(switch("Hold pennen stille i slutningen af en streg = ret linje/cirkel/firkant", drawing.shapesEnabled) {
             drawing.shapesEnabled = it; prefs.shapes = it
+        })
+
+        col.addView(header("Hurtigmenu"))
+        col.addView(hint("Hold en finger stille på papiret i et halvt sekund for at åbne den runde menu."))
+        col.addView(switch("Åbn også menuen, når pennen holdes stille i luften (1 sek.)", drawing.hoverMenuEnabled) {
+            drawing.hoverMenuEnabled = it; prefs.hoverMenu = it
         })
 
         col.addView(header("Pennens sideknap"))

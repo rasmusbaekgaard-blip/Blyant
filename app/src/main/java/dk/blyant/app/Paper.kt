@@ -1,32 +1,81 @@
 package dk.blyant.app
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Shader
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
+import kotlin.random.Random
 
-/** Papirtyper og sammensætning af det endelige billede. */
+/** Papirtyper, papirfarver og sammensætning af det endelige billede. */
 object Paper {
     const val PLAIN = 0
     const val LINES = 1
     const val GRID = 2
     const val DOTS = 3
-    val names = listOf("Hvid", "Linjer", "Tern", "Prikker")
+    const val WRITING = 4
+    const val MUSIC = 5
+    const val ISO = 6
+    const val MM = 7
+    val names = listOf("Blank", "Linjer", "Tern", "Prikker", "Skrivelinjer", "Nodepapir", "Isometrisk", "Millimeter")
+
+    val toneNames = listOf("Hvid", "Creme", "Kraft", "Grå", "Blålig")
+    private val toneColors = intArrayOf(
+        Color.WHITE, 0xFFF5EEDC.toInt(), 0xFFDCC7A3.toInt(), 0xFFE3E3E3.toInt(), 0xFFE8EEF5.toInt()
+    )
+
+    fun toneColor(i: Int) = toneColors[i.coerceIn(0, toneColors.size - 1)]
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFB9D3EE.toInt(); strokeWidth = 2f }
+    private val lineStrong = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF8FB3DA.toInt(); strokeWidth = 2.5f }
+    private val dashed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFB9D3EE.toInt(); strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+    }
     private val margin = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEDA5A5.toInt(); strokeWidth = 2f }
     private val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD5DEE8.toInt(); strokeWidth = 2f }
+    private val mmMinor = Paint().apply { color = 0xFFEDF1F5.toInt(); strokeWidth = 1f }
+    private val mmMid = Paint().apply { color = 0xFFDCE4EC.toInt(); strokeWidth = 1.5f }
+    private val mmMajor = Paint().apply { color = 0xFFC3D2E1.toInt(); strokeWidth = 2f }
+    private val staff = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF9AA6B2.toInt(); strokeWidth = 2f }
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFAEB7C2.toInt(); strokeWidth = 5f; strokeCap = Paint.Cap.ROUND
     }
     private var dotsKey = ""
     private var dots = FloatArray(0)
+
+    private val texturePaint: Paint by lazy {
+        val n = 256
+        val rnd = Random(11)
+        val px = IntArray(n * n) {
+            val v = rnd.nextFloat()
+            val a = (v * v * 34).toInt()
+            (a shl 24) or 0x3A2E1E
+        }
+        Paint().apply {
+            shader = BitmapShader(
+                Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888),
+                Shader.TileMode.REPEAT, Shader.TileMode.REPEAT
+            )
+        }
+    }
+    private val tonePaint = Paint()
+
+    /** Papirets farve og evt. struktur. */
+    fun drawBackground(c: Canvas, w: Int, h: Int, tone: Int, texture: Boolean) {
+        tonePaint.color = toneColor(tone)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), tonePaint)
+        if (texture) c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), texturePaint)
+    }
 
     @Synchronized
     fun draw(c: Canvas, w: Int, h: Int, type: Int) {
@@ -63,6 +112,55 @@ object Paper {
                 }
                 c.drawPoints(dots, dot)
             }
+            WRITING -> {
+                // Skrivelinjer: topline, stiplet midterlinje og grundlinje
+                val u = fh / 30f
+                var y = u * 2
+                while (y + 2 * u < fh) {
+                    c.drawLine(0f, y, fw, y, line)
+                    c.drawLine(0f, y + u, fw, y + u, dashed)
+                    c.drawLine(0f, y + 2 * u, fw, y + 2 * u, lineStrong)
+                    y += 3.2f * u
+                }
+            }
+            MUSIC -> {
+                val sp = fh / 80f
+                var y = sp * 8
+                while (y + 4 * sp < fh - sp * 4) {
+                    for (k in 0 until 5) c.drawLine(fw * 0.04f, y + k * sp, fw * 0.96f, y + k * sp, staff)
+                    y += sp * 12
+                }
+            }
+            ISO -> {
+                val l = fh / 24f
+                val vx = l * sqrt(3f) / 2f
+                val t = 1f / sqrt(3f)
+                var x = 0f
+                while (x <= fw) { c.drawLine(x, 0f, x, fh, grid); x += vx }
+                // Linjer på +30° og -30°
+                val span = fw * t
+                var k = -span
+                while (k <= fh + span) {
+                    c.drawLine(0f, k, fw, k + fw * t, grid)
+                    c.drawLine(0f, k, fw, k - fw * t, grid)
+                    k += l
+                }
+            }
+            MM -> {
+                val s = 10f
+                var i = 0
+                var x = 0f
+                while (x <= fw) {
+                    c.drawLine(x, 0f, x, fh, if (i % 10 == 0) mmMajor else if (i % 5 == 0) mmMid else mmMinor)
+                    x += s; i++
+                }
+                i = 0
+                var y = 0f
+                while (y <= fh) {
+                    c.drawLine(0f, y, fw, y, if (i % 10 == 0) mmMajor else if (i % 5 == 0) mmMid else mmMinor)
+                    y += s; i++
+                }
+            }
         }
     }
 
@@ -86,9 +184,10 @@ object Paper {
         }
     }
 
-    /** Sætter en side sammen: underlag, papirmønster, skitse og rent lag. */
+    /** Sætter en side sammen: papir, underlag, mønster, skitse og rent lag. */
     fun renderPage(
-        ink: Bitmap, sketch: Bitmap?, under: Bitmap?, underAlpha: Float, paperType: Int, o: RenderOpts
+        ink: Bitmap, sketch: Bitmap?, under: Bitmap?, underAlpha: Float,
+        paperType: Int, tone: Int, texture: Boolean, o: RenderOpts
     ): Bitmap {
         val useSketch = o.sketch && sketch != null
         val r = if (o.crop) contentBounds(ink, if (useSketch) sketch else null)
@@ -96,7 +195,7 @@ object Paper {
         val out = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.translate(-r.left.toFloat(), -r.top.toFloat())
-        c.drawColor(Color.WHITE)
+        if (o.paper) drawBackground(c, ink.width, ink.height, tone, texture) else c.drawColor(Color.WHITE)
         if (o.under && under != null) {
             c.drawBitmap(under, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
                 alpha = (underAlpha * 255).toInt().coerceIn(0, 255)

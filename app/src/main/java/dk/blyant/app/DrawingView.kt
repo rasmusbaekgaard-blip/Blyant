@@ -4,9 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.Rect
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
@@ -17,27 +20,43 @@ import java.util.Locale
 import java.util.TreeMap
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
  * Tegnefladen for én side. To lag (skitse og rent), begge uigennemsigtigt hvide,
- * som ganges (MULTIPLY) oven på underlag og papirmønster.
+ * som ganges (MULTIPLY) oven på papir, underlag og mønster.
  */
 class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     companion object {
         const val SKETCH = 0
         const val INK = 1
+        private const val PERSP_NONE = 0
+        private const val PERSP_PENDING = 1
+        private const val PERSP_LOCKED = 2
+        private const val SEL_NONE = 0
+        private const val SEL_MOVE = 1
+        private const val SEL_SCALE = 2
+        private const val SEL_ROTATE = 3
     }
+
+    private val density = resources.displayMetrics.density
 
     // ---------- Indstillinger ----------
 
     var tool = ToolId.PENCIL
-        set(value) { field = value; invalidate() }
+        set(value) {
+            if (field == ToolId.LASSO && value != ToolId.LASSO) commitSelection()
+            field = value
+            invalidate()
+        }
     var hardness = 1
     var pencilSize = 6f
     var eraserSize = 36f
@@ -51,10 +70,15 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     var sideButtonMode = 0
     var onlyStylus = true
     var shapesEnabled = true
+    var hoverMenuEnabled = false
     var debug = false
         set(value) { field = value; invalidate() }
     var keyButtonHeld = false
+
     var onHistoryChanged: (() -> Unit)? = null
+    var onSelectionChanged: ((Boolean) -> Unit)? = null
+    /** Langt tryk med en finger (eller pennen holdt stille i luften): vis hurtigmenu. */
+    var onQuickMenu: ((Float, Float) -> Unit)? = null
 
     var activeLayer = INK
     var sketchVisible = true
@@ -72,10 +96,25 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
     var paper = Paper.PLAIN
         set(value) { field = value; dirty = true; invalidate() }
+    var tone = 0
+        set(value) { field = value; dirty = true; invalidate() }
+    var texture = false
+        set(value) { field = value; invalidate() }
+
+    /** 0 = fra, 1 = lodret akse, 2 = vandret akse, 3 = begge. */
+    var symmetry = 0
+        set(value) { field = value; invalidate() }
+
+    /** 0 = fra, 1 = ét forsvindingspunkt, 2 = to. */
+    var perspective = 0
+        set(value) {
+            field = value
+            val l = layers[INK]
+            if (value > 0 && l != null && vpFor != "${l.width}x${l.height}") placeVps(l.width, l.height)
+            invalidate()
+        }
 
     var dirty = false
-
-    /** Mens en side indlæses, ignoreres berøring. */
     var locked = false
 
     val ruler = Ruler()
@@ -90,16 +129,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     // ---------- Historik ----------
 
-    private sealed class Action
-    private class StrokeAction(val stroke: Stroke, val layer: Int) : Action()
-    private class ClearAction(val layer: Int) : Action()
-
     private val actions = ArrayList<Action>()
     private val redoStack = ArrayList<Action>()
     private val checkpoints = TreeMap<Int, Array<Bitmap>>()
+    private var basesDirty = false
 
-    val canUndo get() = actions.isNotEmpty() && current == null
-    val canRedo get() = redoStack.isNotEmpty() && current == null
+    val canUndo get() = (actions.isNotEmpty() || selActive) && current == null
+    val canRedo get() = redoStack.isNotEmpty() && current == null && !selActive
 
     // ---------- Side ----------
 
@@ -118,10 +154,23 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val inverse = Matrix()
     private val mv = FloatArray(9)
     private var fitScale = 1f
-    private val pagePaint = Paint().apply { color = Color.WHITE }
     private val underPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 128 }
     private val multiplyPaint = Paper.multiplyPaint()
     private var sketchPaint = Paper.sketchPaint(0.6f, true)
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x55E0782A; strokeWidth = 1.5f
+    }
+    private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x99B04FD0.toInt(); strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
+    }
+    private val vpPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCE0782A.toInt() }
+    private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF2F6FB0.toInt(); style = Paint.Style.STROKE; strokeWidth = 2f
+        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+    }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F6FB0.toInt() }
+    private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
 
     // ---------- Streg ----------
 
@@ -136,11 +185,35 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val pt = FloatArray(2)
     private val proj = FloatArray(2)
 
-    // Former: hold pennen stille
+    // Former
     private var snapped = false
     private var holdX = 0f
     private var holdY = 0f
     private val holdRunnable = Runnable { trySnapShape() }
+
+    // Perspektiv
+    private val vp1 = PointF()
+    private val vp2 = PointF()
+    private var vpFor = ""
+    private var perspState = PERSP_NONE
+    private var perspUx = 0f
+    private var perspUy = 0f
+    private var vpDrag = -1
+
+    // Markering (lasso)
+    private var lassoPts: ArrayList<Float>? = null
+    private var lassoPointer = MotionEvent.INVALID_POINTER_ID
+    private var selActive = false
+    private var selLayer = INK
+    private var selPts = FloatArray(0)
+    private var selRect = Rect()
+    private var selSrc: Bitmap? = null
+    private val selMatrix = Matrix()
+    private val selStartMatrix = Matrix()
+    private var selCopy = false
+    private var selDrag = SEL_NONE
+    private var selStartX = 0f
+    private var selStartY = 0f
 
     // ---------- Fingre ----------
 
@@ -154,6 +227,25 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private var lastSpan = 0f
     private var rulerMode = false
     private var lastAngle = 0f
+    private var suppressGesture = false
+    private var longX = 0f
+    private var longY = 0f
+    private val longPressRunnable = Runnable {
+        if (gestureActive && fingers.size == 1 && gestureMoved < 15f * density) {
+            suppressGesture = true
+            gestureActive = false
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            onQuickMenu?.invoke(longX, longY)
+        }
+    }
+
+    // Hurtigmenu med pennen i luften
+    private var hoverAnchorX = 0f
+    private var hoverAnchorY = 0f
+    private val hoverRunnable = Runnable {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onQuickMenu?.invoke(hoverAnchorX, hoverAnchorY)
+    }
 
     // ---------- Markør / pentest ----------
 
@@ -163,14 +255,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private var cursorTool = ToolId.PENCIL
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * resources.displayMetrics.density
+        strokeWidth = 1.5f * density
         color = Color.argb(150, 80, 80, 80)
     }
     private var debugMotion = "Rør skærmen med pennen…"
     private var debugKey = "Tast: –"
     private val debugText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 15f * resources.displayMetrics.density
+        textSize = 15f * density
     }
     private val debugBg = Paint().apply { color = Color.argb(200, 30, 30, 30) }
 
@@ -183,15 +275,16 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // Side
     // =====================================================================
 
-    fun setBlankPage(w: Int, h: Int, paperType: Int) {
+    fun setBlankPage(w: Int, h: Int, paperType: Int, toneIdx: Int) {
         fun blank() = Bitmap.createBitmap(max(w, 1), max(h, 1), Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.WHITE)
         }
-        setPage(blank(), blank(), null, paperType, 0.5f)
+        setPage(PageBitmaps(blank(), blank(), null), paperType, 0.5f, toneIdx)
     }
 
-    fun setPage(ink: Bitmap, sketch: Bitmap, underlay: Bitmap?, paperType: Int, uAlpha: Float) {
+    fun setPage(pb: PageBitmaps, paperType: Int, uAlpha: Float, toneIdx: Int) {
         removeCallbacks(holdRunnable)
+        discardSelection()
         current = null
         painter = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -204,20 +297,29 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         actions.clear()
         redoStack.clear()
 
-        layers[SKETCH] = mutable(sketch)
-        layers[INK] = mutable(ink)
-        for (i in 0..1) {
-            canvases[i] = Canvas(layers[i]!!)
-            bases[i] = layers[i]!!.copy(Bitmap.Config.ARGB_8888, false)
+        layers[SKETCH] = mutable(pb.sketch)
+        layers[INK] = mutable(pb.ink)
+        for (i in 0..1) canvases[i] = Canvas(layers[i]!!)
+        if (pb.baseInk != null && pb.baseSketch != null && pb.actions.isNotEmpty()) {
+            bases[SKETCH] = pb.baseSketch
+            bases[INK] = pb.baseInk
+            actions.addAll(pb.actions)
+            basesDirty = false
+        } else {
+            pb.baseInk?.recycle(); pb.baseSketch?.recycle()
+            for (i in 0..1) bases[i] = layers[i]!!.copy(Bitmap.Config.ARGB_8888, false)
+            basesDirty = true
         }
-        under = underlay
+        under = pb.under
         underState = 0
         paper = paperType
+        tone = toneIdx
         underAlpha = uAlpha
         dirty = false
         locked = false
         val l = layers[INK]!!
         if (ruler.visible && !ruler.isPlacedFor(l.width, l.height)) ruler.place(l.width, l.height)
+        if (perspective > 0 && vpFor != "${l.width}x${l.height}") placeVps(l.width, l.height)
         fitToView()
         onHistoryChanged?.invoke()
     }
@@ -243,22 +345,46 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         invalidate()
     }
 
+    /** Kopi af siden til gem. Lange historikker foldes delvist ind i udgangspunktet. */
     fun snapshotPage(): PageSnapshot? {
+        commitSelection()
         val ink = layers[INK] ?: return null
         val sk = layers[SKETCH] ?: return null
+        if (actions.size > 150) collapseHistory(actions.size - 100)
         val u = if (underState == 1) under?.copy(Bitmap.Config.ARGB_8888, false) else null
         val st = underState
         underState = 0
-        return PageSnapshot(
+        val writeBases = basesDirty && actions.isNotEmpty()
+        val snap = PageSnapshot(
             ink.copy(Bitmap.Config.ARGB_8888, false),
             sk.copy(Bitmap.Config.ARGB_8888, false),
-            u, st
+            u, st,
+            if (writeBases) bases[INK]?.copy(Bitmap.Config.ARGB_8888, false) else null,
+            if (writeBases) bases[SKETCH]?.copy(Bitmap.Config.ARGB_8888, false) else null,
+            ArrayList(actions)
         )
+        if (writeBases) basesDirty = false
+        return snap
+    }
+
+    private fun collapseHistory(k: Int) {
+        for (l in 0..1) {
+            val b = bases[l] ?: continue
+            val nb = b.copy(Bitmap.Config.ARGB_8888, true)
+            replay(l, nb, Canvas(nb), 0, k)
+            b.recycle()
+            bases[l] = nb
+        }
+        repeat(k) { actions.removeAt(0) }
+        checkpoints.values.forEach { arr -> arr.forEach { it.recycle() } }
+        checkpoints.clear()
+        basesDirty = true
     }
 
     fun renderCurrent(o: RenderOpts): Bitmap? {
+        commitSelection()
         val ink = layers[INK] ?: return null
-        return Paper.renderPage(ink, layers[SKETCH], under, underAlpha, paper, o)
+        return Paper.renderPage(ink, layers[SKETCH], under, underAlpha, paper, tone, texture, o)
     }
 
     // =====================================================================
@@ -290,18 +416,43 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         canvas.drawColor(0xFFD9D9D9.toInt())
         val ink = layers[INK] ?: return
         val sk = layers[SKETCH]
+        val w = ink.width.toFloat()
+        val h = ink.height.toFloat()
+        val sc = currentScale()
         canvas.save()
         canvas.concat(viewMatrix)
-        canvas.drawRect(0f, 0f, ink.width.toFloat(), ink.height.toFloat(), pagePaint)
+        Paper.drawBackground(canvas, ink.width, ink.height, tone, texture)
         under?.let { canvas.drawBitmap(it, 0f, 0f, underPaint) }
         if (paper != Paper.PLAIN) Paper.draw(canvas, ink.width, ink.height, paper)
         if (sketchVisible && sk != null) canvas.drawBitmap(sk, 0f, 0f, sketchPaint)
         canvas.drawBitmap(ink, 0f, 0f, multiplyPaint)
+
+        // Flydende markering
+        val src = selSrc
+        if (selActive && src != null) Transforms.place(canvas, src, selRect, selMatrix)
+
+        // Hjælpelinjer
+        if (symmetry and 1 != 0) canvas.drawLine(w / 2, 0f, w / 2, h, axisPaint)
+        if (symmetry and 2 != 0) canvas.drawLine(0f, h / 2, w, h / 2, axisPaint)
+        if (perspective > 0) drawPerspective(canvas, w, h, sc)
         ruler.draw(canvas)
+
+        // Lasso under tegning
+        lassoPts?.let { pts ->
+            if (pts.size >= 4) {
+                val p = Path()
+                p.moveTo(pts[0], pts[1])
+                var i = 2
+                while (i + 1 < pts.size) { p.lineTo(pts[i], pts[i + 1]); i += 2 }
+                selPaint.strokeWidth = 2f / sc
+                canvas.drawPath(p, selPaint)
+            }
+        }
+        if (selActive) drawSelectionFrame(canvas, sc)
         canvas.restore()
 
-        if (cursorVisible && cursorTool != ToolId.PENCIL) {
-            val r = (if (cursorTool == ToolId.ERASER) eraserSize else smudgeSize) * currentScale()
+        if (cursorVisible && (cursorTool == ToolId.ERASER || cursorTool == ToolId.SMUDGE)) {
+            val r = (if (cursorTool == ToolId.ERASER) eraserSize else smudgeSize) * sc
             canvas.drawCircle(cursorX, cursorY, r, cursorPaint)
         }
         if (debug) {
@@ -312,6 +463,190 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             canvas.drawText(debugKey, 16f, top + lh * 2, debugText)
         }
     }
+
+    // =====================================================================
+    // Perspektiv
+    // =====================================================================
+
+    private fun placeVps(w: Int, h: Int) {
+        vp1.set(w * 0.5f, h * 0.42f)
+        vp2.set(w * 0.95f, h * 0.42f)
+        vp1.x = if (perspective == 2) w * 0.05f else w * 0.5f
+        vpFor = "${w}x$h"
+    }
+
+    private fun drawPerspective(c: Canvas, w: Float, h: Float, sc: Float) {
+        val far = max(w, h) * 3
+        guidePaint.strokeWidth = 1.5f / sc
+        val vps = if (perspective == 2) listOf(vp1, vp2) else listOf(vp1)
+        for (vp in vps) {
+            for (k in 0 until 36) {
+                val a = Math.toRadians(k * 10.0)
+                c.drawLine(vp.x, vp.y, vp.x + far * cos(a).toFloat(), vp.y + far * sin(a).toFloat(), guidePaint)
+            }
+        }
+        // Horisont
+        if (perspective == 2) {
+            val dx = vp2.x - vp1.x
+            val dy = vp2.y - vp1.y
+            val len = max(hypot(dx, dy), 1f)
+            c.drawLine(vp1.x - dx / len * far, vp1.y - dy / len * far, vp2.x + dx / len * far, vp2.y + dy / len * far, axisPaint)
+        } else {
+            c.drawLine(-far, vp1.y, far, vp1.y, axisPaint)
+        }
+        val r = 12f / sc
+        for (vp in vps) {
+            c.drawCircle(vp.x, vp.y, r * 1.6f, handleFill)
+            c.drawCircle(vp.x, vp.y, r, vpPaint)
+        }
+    }
+
+    private fun hitVp(dx: Float, dy: Float): Int {
+        if (perspective == 0) return -1
+        val reach = 40f * density / currentScale()
+        if (hypot(dx - vp1.x, dy - vp1.y) < reach) return 0
+        if (perspective == 2 && hypot(dx - vp2.x, dy - vp2.y) < reach) return 1
+        return -1
+    }
+
+    // =====================================================================
+    // Markering
+    // =====================================================================
+
+    private fun selCorners(): FloatArray {
+        val r = selRect
+        val pts = floatArrayOf(
+            r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.top.toFloat(),
+            r.right.toFloat(), r.bottom.toFloat(), r.left.toFloat(), r.bottom.toFloat(),
+            r.exactCenterX(), r.exactCenterY()
+        )
+        selMatrix.mapPoints(pts)
+        return pts
+    }
+
+    private fun rotateHandle(c: FloatArray, sc: Float): PointF {
+        val mx = (c[0] + c[2]) / 2
+        val my = (c[1] + c[3]) / 2
+        val dx = mx - c[8]
+        val dy = my - c[9]
+        val len = max(hypot(dx, dy), 1f)
+        val off = 44f * density / sc
+        return PointF(mx + dx / len * off, my + dy / len * off)
+    }
+
+    private fun drawSelectionFrame(canvas: Canvas, sc: Float) {
+        val c = selCorners()
+        val p = Path().apply {
+            moveTo(c[0], c[1]); lineTo(c[2], c[3]); lineTo(c[4], c[5]); lineTo(c[6], c[7]); close()
+        }
+        selPaint.strokeWidth = 2f / sc
+        canvas.drawPath(p, selPaint)
+        val r = 9f * density / sc
+        for (i in 0 until 4) {
+            canvas.drawCircle(c[i * 2], c[i * 2 + 1], r, handleFill)
+            canvas.drawCircle(c[i * 2], c[i * 2 + 1], r * 0.7f, handlePaint)
+        }
+        val rh = rotateHandle(c, sc)
+        canvas.drawLine((c[0] + c[2]) / 2, (c[1] + c[3]) / 2, rh.x, rh.y, selPaint)
+        canvas.drawCircle(rh.x, rh.y, r, handleFill)
+        canvas.drawCircle(rh.x, rh.y, r * 0.7f, handlePaint)
+    }
+
+    private fun selHit(dx: Float, dy: Float): Int {
+        val sc = currentScale()
+        val c = selCorners()
+        val reach = 26f * density / sc
+        val rh = rotateHandle(c, sc)
+        if (hypot(dx - rh.x, dy - rh.y) < reach) return SEL_ROTATE
+        for (i in 0 until 4) if (hypot(dx - c[i * 2], dy - c[i * 2 + 1]) < reach) return SEL_SCALE
+        val inv = Matrix()
+        if (selMatrix.invert(inv)) {
+            val q = floatArrayOf(dx, dy)
+            inv.mapPoints(q)
+            if (selRect.contains(q[0].toInt(), q[1].toInt())) return SEL_MOVE
+        }
+        return SEL_NONE
+    }
+
+    private fun liftSelection(pts: FloatArray) {
+        val l = layers[activeLayer] ?: return
+        val c = canvases[activeLayer] ?: return
+        val path = Transforms.pathOf(pts)
+        val r = Transforms.boundsOf(path, l.width, l.height)
+        if (r.width() < 4 || r.height() < 4) return
+        selSrc = Transforms.extract(l, path, r)
+        Transforms.eraseArea(c, path)
+        selPts = pts
+        selRect = r
+        selLayer = activeLayer
+        selMatrix.reset()
+        selCopy = false
+        selActive = true
+        onSelectionChanged?.invoke(true)
+        onHistoryChanged?.invoke()
+    }
+
+    private fun endSelectionState() {
+        selSrc?.recycle()
+        selSrc = null
+        selActive = false
+        selDrag = SEL_NONE
+        onSelectionChanged?.invoke(false)
+        onHistoryChanged?.invoke()
+        invalidate()
+    }
+
+    /** Lægger markeringen fast (bliver én fortrydbar handling). */
+    fun commitSelection() {
+        if (!selActive) return
+        redrawLayer(selLayer)
+        val identity = selMatrix.isIdentity
+        if (!(identity && !selCopy)) {
+            val m = FloatArray(9)
+            selMatrix.getValues(m)
+            val a = TransformAction(selLayer, selPts, m, selCopy, false)
+            val l = layers[selLayer]
+            val c = canvases[selLayer]
+            if (l != null && c != null) Transforms.apply(l, c, a)
+            actions.add(a)
+            redoStack.clear()
+            dirty = true
+            maybeCheckpoint()
+        }
+        endSelectionState()
+    }
+
+    /** Slet det markerede. */
+    fun deleteSelection() {
+        if (!selActive) return
+        redrawLayer(selLayer)
+        val a = TransformAction(selLayer, selPts, FloatArray(9).also { Matrix().getValues(it) }, false, true)
+        val l = layers[selLayer]
+        val c = canvases[selLayer]
+        if (l != null && c != null) Transforms.apply(l, c, a)
+        actions.add(a)
+        redoStack.clear()
+        dirty = true
+        endSelectionState()
+    }
+
+    /** Lav markeringen om til en kopi (originalen bliver liggende). */
+    fun copySelection() {
+        if (!selActive) return
+        selCopy = true
+        redrawLayer(selLayer)
+        selMatrix.postTranslate(30f, 30f)
+        invalidate()
+    }
+
+    /** Annullér markering uden ændringer. */
+    private fun discardSelection() {
+        if (!selActive) return
+        redrawLayer(selLayer)
+        endSelectionState()
+    }
+
+    val hasSelection get() = selActive
 
     // =====================================================================
     // Input
@@ -349,7 +684,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val y = if (h >= 0) e.getHistoricalY(i, h) else e.getY(i)
         val rawP = if (h >= 0) e.getHistoricalPressure(i, h) else e.getPressure(i)
         val tilt = when {
-            !pen || rulerEdge != 0 -> 0f
+            !pen || rulerEdge != 0 || perspState != PERSP_NONE -> 0f
             h >= 0 -> e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h)
             else -> e.getAxisValue(MotionEvent.AXIS_TILT, i)
         }
@@ -363,15 +698,56 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val d = toDoc(x, y)
         var dx = d[0]
         var dy = d[1]
-        if (rulerEdge != 0) {
-            ruler.project(dx, dy, rulerEdge, st.size * 0.5f, proj)
-            dx = proj[0]; dy = proj[1]
-        } else if (st.count > 0 && smoothing > 0f) {
-            val a = 1f - 0.85f * smoothing
-            dx = st.lastX + (dx - st.lastX) * a
-            dy = st.lastY + (dy - st.lastY) * a
+        when {
+            rulerEdge != 0 -> {
+                ruler.project(dx, dy, rulerEdge, st.size * 0.5f, proj)
+                dx = proj[0]; dy = proj[1]
+            }
+            perspState != PERSP_NONE && st.count > 0 -> {
+                val sx = st.xs[0]
+                val sy = st.ys[0]
+                if (perspState == PERSP_PENDING) {
+                    val mx = dx - sx
+                    val my = dy - sy
+                    val ml = hypot(mx, my)
+                    if (ml < 25f) return // vent til retningen er tydelig
+                    lockPerspective(sx, sy, mx / ml, my / ml)
+                }
+                val t = (dx - sx) * perspUx + (dy - sy) * perspUy
+                dx = sx + t * perspUx
+                dy = sy + t * perspUy
+            }
+            st.count > 0 && smoothing > 0f -> {
+                val a = 1f - 0.85f * smoothing
+                dx = st.lastX + (dx - st.lastX) * a
+                dy = st.lastY + (dy - st.lastY) * a
+            }
         }
         st.add(dx, dy, p, tilt, orient)
+    }
+
+    /** Vælg den perspektivretning, der ligger tættest på bevægelsen. */
+    private fun lockPerspective(sx: Float, sy: Float, mx: Float, my: Float) {
+        val cands = ArrayList<FloatArray>()
+        fun toward(vp: PointF) {
+            val vx = vp.x - sx
+            val vy = vp.y - sy
+            val l = hypot(vx, vy)
+            if (l > 1f) cands.add(floatArrayOf(vx / l, vy / l))
+        }
+        toward(vp1)
+        if (perspective == 2) toward(vp2)
+        cands.add(floatArrayOf(0f, 1f))
+        if (perspective == 1) cands.add(floatArrayOf(1f, 0f))
+        var best = cands[0]
+        var bestDot = -1f
+        for (c in cands) {
+            val dot = abs(c[0] * mx + c[1] * my)
+            if (dot > bestDot) { bestDot = dot; best = c }
+        }
+        perspUx = best[0]
+        perspUy = best[1]
+        perspState = PERSP_LOCKED
     }
 
     private fun startStroke(e: MotionEvent, i: Int, toolId: Int, pen: Boolean, fromDown: Boolean) {
@@ -382,9 +758,11 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             ToolId.SMUDGE -> smudgeSize
             else -> pencilSize
         }
+        val sym = if (toolId == ToolId.SMUDGE) 0 else symmetry
         val st = Stroke(
             toolId, size, hardness, smudgeStrength, Random.nextLong(),
-            tiltStrength, Math.toRadians(tiltStartDeg.toDouble()).toFloat()
+            tiltStrength, Math.toRadians(tiltStartDeg.toDouble()).toFloat(),
+            sym, layer.width / 2f, layer.height / 2f
         )
         current = st
         currentLayer = activeLayer
@@ -394,6 +772,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         snapped = false
         val d = toDoc(e.getX(i), e.getY(i))
         rulerEdge = if (toolId == ToolId.PENCIL && ruler.visible) ruler.snapEdge(d[0], d[1], 60f) else 0
+        perspState = if (toolId == ToolId.PENCIL && perspective > 0 && rulerEdge == 0) PERSP_PENDING else PERSP_NONE
         if (fromDown) requestUnbufferedDispatch(e)
         parent?.requestDisallowInterceptTouchEvent(true)
         addPoint(e, i, -1)
@@ -402,13 +781,82 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         cursorVisible = true
         cursorX = e.getX(i)
         cursorY = e.getY(i)
-        if (shapesEnabled && pen && toolId == ToolId.PENCIL && rulerEdge == 0) {
+        if (canSnapShape(st)) {
             holdX = cursorX; holdY = cursorY
             removeCallbacks(holdRunnable)
             postDelayed(holdRunnable, 600)
         }
         onHistoryChanged?.invoke()
     }
+
+    private fun canSnapShape(st: Stroke) =
+        shapesEnabled && currentIsPen && st.tool == ToolId.PENCIL && rulerEdge == 0 && perspState == PERSP_NONE
+
+    // ---------- Lasso-input ----------
+
+    private fun lassoDown(e: MotionEvent, i: Int) {
+        val d = toDoc(e.getX(i), e.getY(i))
+        lassoPointer = e.getPointerId(i)
+        if (selActive) {
+            val hit = selHit(d[0], d[1])
+            if (hit != SEL_NONE) {
+                selDrag = hit
+                selStartX = d[0]; selStartY = d[1]
+                selStartMatrix.set(selMatrix)
+                return
+            }
+            commitSelection()
+        }
+        lassoPts = arrayListOf(d[0], d[1])
+    }
+
+    private fun lassoMove(e: MotionEvent) {
+        val i = e.findPointerIndex(lassoPointer)
+        if (i < 0) return
+        val d = toDoc(e.getX(i), e.getY(i))
+        val x = d[0]
+        val y = d[1]
+        if (selDrag != SEL_NONE) {
+            selMatrix.set(selStartMatrix)
+            val c = floatArrayOf(selRect.exactCenterX(), selRect.exactCenterY())
+            selStartMatrix.mapPoints(c)
+            when (selDrag) {
+                SEL_MOVE -> selMatrix.postTranslate(x - selStartX, y - selStartY)
+                SEL_SCALE -> {
+                    val d0 = max(hypot(selStartX - c[0], selStartY - c[1]), 1f)
+                    val f = (hypot(x - c[0], y - c[1]) / d0).coerceIn(0.05f, 20f)
+                    selMatrix.postScale(f, f, c[0], c[1])
+                }
+                SEL_ROTATE -> {
+                    val a0 = atan2(selStartY - c[1], selStartX - c[0])
+                    val a1 = atan2(y - c[1], x - c[0])
+                    var deg = Math.toDegrees((a1 - a0).toDouble()).toFloat()
+                    val snap = Math.round(deg / 15f) * 15f
+                    if (abs(deg - snap) < 2f) deg = snap
+                    selMatrix.postRotate(deg, c[0], c[1])
+                }
+            }
+            return
+        }
+        val pts = lassoPts ?: return
+        val lx = pts[pts.size - 2]
+        val ly = pts[pts.size - 1]
+        if (hypot(x - lx, y - ly) > 3f) { pts.add(x); pts.add(y) }
+    }
+
+    private fun lassoUp() {
+        if (selDrag != SEL_NONE) {
+            selDrag = SEL_NONE
+            lassoPointer = MotionEvent.INVALID_POINTER_ID
+            return
+        }
+        val pts = lassoPts
+        lassoPts = null
+        lassoPointer = MotionEvent.INVALID_POINTER_ID
+        if (pts != null && pts.size >= 8) liftSelection(pts.toFloatArray())
+    }
+
+    // ---------- Berøring ----------
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         logMotion(e)
@@ -419,33 +867,57 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 val i = e.actionIndex
                 val id = e.getPointerId(i)
                 val tt = e.getToolType(i)
-                if (isPen(tt) || tt == MotionEvent.TOOL_TYPE_MOUSE) {
+                val penLike = isPen(tt) || tt == MotionEvent.TOOL_TYPE_MOUSE
+                if (penLike) {
                     lastStylusTime = now
-                    if (current == null || !currentIsPen) {
-                        if (current != null) cancelStroke()
-                        if (gestureActive || rulerMode) {
+                    removeCallbacks(hoverRunnable)
+                    if (current == null && lassoPointer == MotionEvent.INVALID_POINTER_ID) {
+                        if (gestureActive || rulerMode || vpDrag >= 0) {
                             endGesture(false)
                             rulerMode = false
+                            vpDrag = -1
                             fingers.clear()
                         }
+                        val t = if (isPen(tt)) toolForPen(e, i) else tool
+                        if (t == ToolId.LASSO) lassoDown(e, i)
+                        else startStroke(e, i, t, true, true)
+                    } else if (current != null && !currentIsPen) {
+                        cancelStroke()
                         startStroke(e, i, if (isPen(tt)) toolForPen(e, i) else tool, true, true)
                     }
-                } else if (!(current != null && currentIsPen) && now - lastStylusTime > 400) {
+                } else if (!(current != null && currentIsPen) && lassoPointer == MotionEvent.INVALID_POINTER_ID &&
+                    now - lastStylusTime > 400
+                ) {
                     val d = toDoc(e.getX(i), e.getY(i))
-                    if (fingers.isEmpty() && current == null && ruler.contains(d[0], d[1])) rulerMode = true
+                    val first = fingers.isEmpty()
+                    if (first && current == null) {
+                        vpDrag = hitVp(d[0], d[1])
+                        if (vpDrag < 0 && ruler.contains(d[0], d[1])) rulerMode = true
+                    }
                     fingers[id] = PointF(e.getX(i), e.getY(i))
-                    if (rulerMode) {
-                        resetRulerBaseline()
-                    } else if (!onlyStylus && fingers.size == 1 && current == null && !gestureActive) {
-                        startStroke(e, i, tool, false, true)
-                    } else {
-                        if (current != null && !currentIsPen) cancelStroke()
-                        beginOrUpdateGesture()
+                    when {
+                        vpDrag >= 0 -> {}
+                        rulerMode -> resetRulerBaseline()
+                        !onlyStylus && fingers.size == 1 && current == null && !gestureActive -> {
+                            if (tool == ToolId.LASSO) lassoDown(e, i) else startStroke(e, i, tool, false, true)
+                        }
+                        else -> {
+                            if (current != null && !currentIsPen) cancelStroke()
+                            beginOrUpdateGesture()
+                            if (fingers.size == 1) {
+                                longX = e.getX(i); longY = e.getY(i)
+                                removeCallbacks(longPressRunnable)
+                                postDelayed(longPressRunnable, 500)
+                            } else {
+                                removeCallbacks(longPressRunnable)
+                            }
+                        }
                     }
                 }
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (lassoPointer != MotionEvent.INVALID_POINTER_ID) lassoMove(e)
                 val st = current
                 if (st != null) {
                     val idx = e.findPointerIndex(activePointerId)
@@ -463,12 +935,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                             for (h in 0 until e.historySize) addPoint(e, idx, h)
                             addPoint(e, idx, -1)
                             paintCurrent()
-                            if (hypot(x - holdX, y - holdY) > 10f * resources.displayMetrics.density) {
+                            if (hypot(x - holdX, y - holdY) > 10f * density) {
                                 holdX = x; holdY = y
                                 removeCallbacks(holdRunnable)
-                                if (shapesEnabled && currentIsPen && st.tool == ToolId.PENCIL && rulerEdge == 0) {
-                                    postDelayed(holdRunnable, 600)
-                                }
+                                if (canSnapShape(st)) postDelayed(holdRunnable, 600)
                             }
                         }
                         cursorX = x
@@ -484,13 +954,22 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                     }
                 }
                 if (any) {
-                    if (rulerMode) applyRuler() else if (gestureActive) applyGesture()
+                    when {
+                        vpDrag >= 0 -> {
+                            val f = fingers.values.first()
+                            val d = toDoc(f.x, f.y)
+                            if (vpDrag == 0) vp1.set(d[0], d[1]) else vp2.set(d[0], d[1])
+                        }
+                        rulerMode -> applyRuler()
+                        gestureActive && !suppressGesture -> applyGesture()
+                    }
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val i = e.actionIndex
                 val id = e.getPointerId(i)
+                if (id == lassoPointer) lassoUp()
                 if (current != null && id == activePointerId) {
                     if ((e.flags and MotionEvent.FLAG_CANCELED) != 0) {
                         cancelStroke()
@@ -501,20 +980,30 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                     }
                 }
                 if (fingers.remove(id) != null) {
-                    if (rulerMode) {
-                        if (fingers.isEmpty()) rulerMode = false else resetRulerBaseline()
-                    } else if (gestureActive) {
-                        if (fingers.isEmpty()) endGesture(e.actionMasked == MotionEvent.ACTION_UP)
-                        else resetGestureBaseline()
+                    removeCallbacks(longPressRunnable)
+                    when {
+                        vpDrag >= 0 -> if (fingers.isEmpty()) vpDrag = -1
+                        rulerMode -> if (fingers.isEmpty()) rulerMode = false else resetRulerBaseline()
+                        gestureActive -> {
+                            if (fingers.isEmpty()) endGesture(e.actionMasked == MotionEvent.ACTION_UP)
+                            else resetGestureBaseline()
+                        }
                     }
+                    if (fingers.isEmpty()) suppressGesture = false
                 }
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 if (current != null) cancelStroke()
+                if (lassoPointer != MotionEvent.INVALID_POINTER_ID) {
+                    lassoPts = null; selDrag = SEL_NONE; lassoPointer = MotionEvent.INVALID_POINTER_ID
+                }
+                removeCallbacks(longPressRunnable)
                 fingers.clear()
                 gestureActive = false
                 rulerMode = false
+                vpDrag = -1
+                suppressGesture = false
             }
         }
         invalidate()
@@ -523,18 +1012,29 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     override fun onHoverEvent(e: MotionEvent): Boolean {
         logMotion(e)
-        if (isPen(e.getToolType(0))) lastStylusTime = SystemClock.uptimeMillis()
+        val pen = isPen(e.getToolType(0))
+        if (pen) lastStylusTime = SystemClock.uptimeMillis()
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 hoverButtonHeld = stylusBits(e)
                 cursorX = e.x
                 cursorY = e.y
                 cursorVisible = true
-                cursorTool = if (isPen(e.getToolType(0))) toolForPen(e, 0) else tool
+                cursorTool = if (pen) toolForPen(e, 0) else tool
+                if (hoverMenuEnabled && pen) {
+                    if (e.actionMasked == MotionEvent.ACTION_HOVER_ENTER ||
+                        hypot(e.x - hoverAnchorX, e.y - hoverAnchorY) > 8f * density
+                    ) {
+                        hoverAnchorX = e.x; hoverAnchorY = e.y
+                        removeCallbacks(hoverRunnable)
+                        postDelayed(hoverRunnable, 1000)
+                    }
+                }
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
                 cursorVisible = false
                 hoverButtonHeld = false
+                removeCallbacks(hoverRunnable)
             }
         }
         invalidate()
@@ -594,7 +1094,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val st = current ?: return
         if (!currentIsPen || st.tool != ToolId.PENCIL || snapped) return
         val pts = Shapes.recognize(st) ?: return
-        val ns = Stroke(st.tool, st.size, st.hardness, st.strength, st.seed, st.tiltStrength, st.tiltStart)
+        val ns = Stroke(
+            st.tool, st.size, st.hardness, st.strength, st.seed, st.tiltStrength, st.tiltStart,
+            st.sym, st.axisX, st.axisY
+        )
         var k = 0
         while (k + 2 < pts.size) {
             ns.add(pts[k], pts[k + 1], pts[k + 2], 0f, 0f)
@@ -688,7 +1191,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     private fun endGesture(tapAllowed: Boolean) {
-        if (tapAllowed && SystemClock.uptimeMillis() - gestureStart < 300 && gestureMoved < 40f) {
+        removeCallbacks(longPressRunnable)
+        if (tapAllowed && !suppressGesture && SystemClock.uptimeMillis() - gestureStart < 300 && gestureMoved < 40f) {
             when (gestureMaxPointers) {
                 2 -> undo()
                 3 -> redo()
@@ -706,12 +1210,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun finishStroke() {
         removeCallbacks(holdRunnable)
-        current?.let { actions.add(StrokeAction(it, currentLayer)) }
+        current?.let { if (it.count > 0) actions.add(StrokeAction(it, currentLayer)) }
         redoStack.clear()
         current = null
         painter = null
         snapped = false
         rulerEdge = 0
+        perspState = PERSP_NONE
         activePointerId = MotionEvent.INVALID_POINTER_ID
         if (tool == ToolId.PENCIL && !hoverButtonHeld) cursorVisible = false
         dirty = true
@@ -726,6 +1231,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         painter = null
         snapped = false
         rulerEdge = 0
+        perspState = PERSP_NONE
         activePointerId = MotionEvent.INVALID_POINTER_ID
         cursorVisible = false
         redrawLayer(l)
@@ -749,7 +1255,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     fun undo() {
-        if (!canUndo) return
+        if (current != null) return
+        if (selActive) {
+            discardSelection()
+            return
+        }
+        if (actions.isEmpty()) return
         redoStack.add(actions.removeAt(actions.size - 1))
         while (checkpoints.isNotEmpty() && checkpoints.lastKey() > actions.size) {
             checkpoints.pollLastEntry()?.value?.forEach { it.recycle() }
@@ -765,6 +1276,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (!canRedo) return
         val a = redoStack.removeAt(redoStack.size - 1)
         actions.add(a)
+        applyAction(a)
+        dirty = true
+        invalidate()
+        onHistoryChanged?.invoke()
+    }
+
+    private fun applyAction(a: Action) {
         when (a) {
             is StrokeAction -> {
                 val l = layers[a.layer]
@@ -772,15 +1290,17 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 if (l != null && c != null) StrokePainter(brush, a.stroke, l).paintNew(c)
             }
             is ClearAction -> layers[a.layer]?.eraseColor(Color.WHITE)
+            is TransformAction -> {
+                val l = layers[a.layer]
+                val c = canvases[a.layer]
+                if (l != null && c != null) Transforms.apply(l, c, a)
+            }
         }
-        dirty = true
-        invalidate()
-        onHistoryChanged?.invoke()
     }
 
-    /** Rydder et lag (standard: det aktive). Kan fortrydes. */
     fun clearLayer(layer: Int = activeLayer) {
         if (current != null) return
+        commitSelection()
         val last = actions.lastOrNull()
         if (last is ClearAction && last.layer == layer) return
         actions.add(ClearAction(layer))
@@ -789,6 +1309,24 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         dirty = true
         invalidate()
         onHistoryChanged?.invoke()
+    }
+
+    private fun layerOf(a: Action) = when (a) {
+        is StrokeAction -> a.layer
+        is ClearAction -> a.layer
+        is TransformAction -> a.layer
+    }
+
+    private fun replay(layer: Int, bmp: Bitmap, c: Canvas, from: Int, to: Int) {
+        for (i in from until to) {
+            val a = actions[i]
+            if (layerOf(a) != layer) continue
+            when (a) {
+                is StrokeAction -> StrokePainter(brush, a.stroke, bmp).paintNew(c)
+                is ClearAction -> bmp.eraseColor(Color.WHITE)
+                is TransformAction -> Transforms.apply(bmp, c, a)
+            }
+        }
     }
 
     private fun redrawLayer(layer: Int) {
@@ -813,9 +1351,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             if (b != null) c.drawBitmap(b, 0f, 0f, null) else bmp.eraseColor(Color.WHITE)
             start = 0
         }
-        for (i in start until n) {
-            val a = actions[i]
-            if (a is StrokeAction && a.layer == layer) StrokePainter(brush, a.stroke, bmp).paintNew(c)
-        }
+        replay(layer, bmp, c, start, n)
     }
+
+    @Suppress("unused")
+    private fun dist(ax: Float, ay: Float, bx: Float, by: Float) = sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
 }

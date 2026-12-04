@@ -187,9 +187,10 @@ class GalleryActivity : BaseExportActivity() {
         val metas = selectedMetas().map { it.copy() }
         if (metas.isEmpty()) return
         val o = opts()
+        val tex = prefs.texture
         val name = if (metas.size == 1) safeName(metas[0]) else "Notesbøger_${fileBase().removePrefix("Tegning_")}"
         createDocument("application/pdf", "$name.pdf") { out ->
-            writePdf(out, metas.flatMap { m -> m.pages.map { p -> { store.renderPage(m, p, o) } } })
+            writePdf(out, metas.flatMap { m -> m.pages.map { p -> { store.renderPage(m, p, o, tex) } } })
         }
     }
 
@@ -197,6 +198,7 @@ class GalleryActivity : BaseExportActivity() {
         val metas = selectedMetas().map { it.copy() }
         if (metas.isEmpty()) return
         val o = opts()
+        val tex = prefs.texture
         toast("Forbereder PDF…")
         io.execute {
             try {
@@ -204,7 +206,7 @@ class GalleryActivity : BaseExportActivity() {
                 val files = metas.map { m ->
                     File(dir, "${safeName(m)}.pdf").also { f ->
                         f.outputStream().use { out ->
-                            writePdf(out, m.pages.map { p -> { store.renderPage(m, p, o) } })
+                            writePdf(out, m.pages.map { p -> { store.renderPage(m, p, o, tex) } })
                         }
                     }
                 }
