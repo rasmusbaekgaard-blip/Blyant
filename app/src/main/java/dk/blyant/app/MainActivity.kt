@@ -515,7 +515,8 @@ class MainActivity : BaseExportActivity() {
             for (c in quickColors) {
                 quickRow.addView(tipDot(c), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
             }
-            quickRow.addView(btn(Icons.colorDot(prefs.lastCustom), "Farvehjul …") { showColorPanel() })
+            quickRow.addView(RainbowDot(this).apply { setOnClickListener { showColorPanel() } },
+                LinearLayout.LayoutParams(dp(40), dp(40)))
             col.addView(quickRow)
             // De 24 farveblyanter
             for (rowIdx in 0 until 3) {

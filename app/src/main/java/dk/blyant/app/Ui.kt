@@ -534,6 +534,31 @@ class ColorDot(context: Context, val color: Int) : View(context) {
     }
 }
 
+/** Regnbueprik: åbner farvehjulet. */
+class RainbowDot(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0x55000000 }
+
+    init {
+        isClickable = true
+        contentDescription = "Farvehjul"
+    }
+
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density
+        val r = width.coerceAtMost(height) / 2f - 4 * d
+        val cx = width / 2f
+        val cy = height / 2f
+        val hues = IntArray(7) { Color.HSVToColor(floatArrayOf((it * 60f) % 360f, 1f, 1f)) }
+        val sweep = android.graphics.SweepGradient(cx, cy, hues, null)
+        val white = android.graphics.RadialGradient(cx, cy, r, 0xCCFFFFFF.toInt(), 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP)
+        paint.shader = android.graphics.ComposeShader(sweep, white, android.graphics.PorterDuff.Mode.SRC_OVER)
+        c.drawCircle(cx, cy, r, paint)
+        ring.strokeWidth = 1f * d
+        c.drawCircle(cx, cy, r, ring)
+    }
+}
+
 /** Rund farveprøve. */
 class ToneSwatch(context: Context, private val tone: Int) : View(context) {
     var selectedState = false
