@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#FFFFFF"
+    android:keepScreenOn="true">
+
+    <HorizontalScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#F1F1F1"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/toolbar"
+            android:layout_width="wrap_content"
+            android:layout_height="56dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp">
+
+            <Button android:id="@+id/btnPencil" style="@style/ToolButton" android:text="Blyant" />
+            <Button android:id="@+id/btnEraser" style="@style/ToolButton" android:text="Viskelæder" />
+            <Button android:id="@+id/btnSize" style="@style/ToolButton" android:text="Størrelse" />
+            <View android:layout_width="1dp" android:layout_height="32dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:background="#C8C8C8" />
+            <Button android:id="@+id/btnUndo" style="@style/ToolButton" android:text="Fortryd" />
+            <Button android:id="@+id/btnRedo" style="@style/ToolButton" android:text="Gendan" />
+            <Button android:id="@+id/btnClear" style="@style/ToolButton" android:text="Ryd" />
+            <View android:layout_width="1dp" android:layout_height="32dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:background="#C8C8C8" />
+            <Button android:id="@+id/btnSave" style="@style/ToolButton" android:text="Gem" />
+            <Button android:id="@+id/btnShare" style="@style/ToolButton" android:text="Del" />
+            <View android:layout_width="1dp" android:layout_height="32dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp" android:background="#C8C8C8" />
+            <Button android:id="@+id/btnPenOnly" style="@style/ToolButton" android:text="Kun pen" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#D0D0D0" />
+
+    <dk.blyant.app.DrawingView
+        android:id="@+id/drawing"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+</LinearLayout>
