@@ -1045,7 +1045,50 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         return false
     }
 
+    /** Er der noget tegnet på laget omkring punktet? */
+    private fun layerHasContent(id: Int, x: Float, y: Float, r: Float): Boolean {
+        val b = layers[id] ?: return false
+        val light = isLightLayer(id)
+        val step = (r / 2f).coerceAtLeast(2f)
+        var dy = -r
+        while (dy <= r) {
+            var dx = -r
+            while (dx <= r) {
+                val xi = (x + dx).toInt()
+                val yi = (y + dy).toInt()
+                if (xi in 0 until b.width && yi in 0 until b.height) {
+                    val p = b.getPixel(xi, yi)
+                    val has = if (light) Color.alpha(p) > 20
+                    else minOf(Color.red(p), Color.green(p), Color.blue(p)) < 235
+                    if (has) return true
+                }
+                dx += step
+            }
+            dy += step
+        }
+        return false
+    }
+
+    /**
+     * Udtvær, blender og vandpensel virker på det aktive lag. Er det tomt her,
+     * men et andet synligt lag har streger, så skiftes der automatisk til det.
+     */
+    private fun pickLayerForBlendTool(e: MotionEvent, i: Int, toolId: Int) {
+        if (toolId != ToolId.SMUDGE && toolId != ToolId.BLEND && toolId != ToolId.WATER) return
+        val d = toDoc(e.getX(i), e.getY(i))
+        val x = d[0]
+        val y = d[1]
+        val r = when (toolId) { ToolId.SMUDGE -> smudgeSize; ToolId.BLEND -> blendSize; else -> waterSize }
+        if (layerHasContent(activeLayerId, x, y, r)) return
+        val other = layerMetas.reversed().firstOrNull { it.visible && !it.locked && it.id != activeLayerId && layerHasContent(it.id, x, y, r) }
+            ?: return
+        activeLayerId = other.id
+        onLayersChanged?.invoke()
+        onMessage?.invoke("Arbejder på laget \"${other.name}\"")
+    }
+
     private fun startStroke(e: MotionEvent, i: Int, toolId: Int, pen: Boolean, fromDown: Boolean) {
+        pickLayerForBlendTool(e, i, toolId)
         if (layerLockedMessage()) return
         val layer = layers[activeLayerId] ?: return
         val size = when (toolId) {

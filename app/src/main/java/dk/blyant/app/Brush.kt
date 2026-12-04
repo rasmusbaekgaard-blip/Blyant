@@ -404,6 +404,8 @@ class StrokePainter(
 
     private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val blurDark = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.DARKEN }
+    private val blurMul = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.MULTIPLY }
+    private val waterCarry = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.DARKEN }
 
     /**
      * Blender (farveløs blyant): smelter farverne sammen og fylder papirets korn.
@@ -434,9 +436,25 @@ class StrokePainter(
         val sh2 = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
         val st = s.strength.coerceIn(0.05f, 1f)
         if (water) {
-            blurPaint.shader = sh2
-            blurPaint.alpha = (st * (0.45f + 0.5f * p) * 255).toInt().coerceIn(0, 255)
-            c.drawCircle(x, y, r, blurPaint)
+            if (light) {
+                blurPaint.shader = sh2
+                blurPaint.alpha = (st * (0.45f + 0.5f * p) * 255).toInt().coerceIn(0, 255)
+                c.drawCircle(x, y, r, blurPaint)
+            } else {
+                // Pigmentet opløses: det flyder ud i det hvide (mørkner kun), korn fyldes,
+                // og farven bliver lidt mere mættet – som akvarelblyant med vand.
+                blurDark.shader = sh2
+                blurDark.alpha = (st * (0.55f + 0.45f * p) * 255).toInt().coerceIn(0, 255)
+                c.drawCircle(x, y, r * 1.1f, blurDark)
+                blurMul.shader = sh2
+                blurMul.alpha = (st * 0.18f * 255).toInt().coerceIn(0, 255)
+                c.drawCircle(x, y, r, blurMul)
+                blurPaint.shader = sh2
+                blurPaint.alpha = (st * 0.2f * 255).toInt().coerceIn(0, 255)
+                c.drawCircle(x, y, r, blurPaint)
+                // Penslen trækker opløst farve med sig
+                carryWater(c, x, y, r, st)
+            }
         } else {
             if (!light) {
                 blurDark.shader = sh2
@@ -472,6 +490,33 @@ class StrokePainter(
         }
         // Æltegummiet tager det løse materiale først
         maskCanvas?.let { maskLift.alpha = (a * 2).coerceAtMost(255); it.drawCircle(x, y, r * 0.8f, maskLift) }
+    }
+
+    private fun carryWater(c: Canvas, x: Float, y: Float, r: Float, st: Float) {
+        val rr = r.toInt().coerceAtLeast(2)
+        if (buf == null) {
+            bufR = (s.size * 1.2f).toInt() + 2
+            val b = Bitmap.createBitmap(bufR * 2, bufR * 2, Bitmap.Config.ARGB_8888)
+            buf = b
+            bufCanvas = Canvas(b).also {
+                it.drawColor(Color.WHITE)
+                it.drawBitmap(layer, bufR - x, bufR - y, null)
+            }
+            return
+        }
+        val b = buf!!
+        val rad = rr.toFloat().coerceAtMost(bufR.toFloat())
+        shaderMatrix.setTranslate(x - bufR, y - bufR)
+        val bs = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(shaderMatrix) }
+        val black = 0xFF000000.toInt()
+        val mask = RadialGradient(x, y, rad, intArrayOf(black, 0), floatArrayOf(0.3f, 1f), Shader.TileMode.CLAMP)
+        waterCarry.shader = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
+        waterCarry.alpha = (st * 0.45f * 255).toInt().coerceIn(0, 255)
+        c.drawCircle(x, y, rad, waterCarry)
+        // Vandet fortyndes: penslen samler lidt op og bliver gradvist lysere
+        pickupPaint.alpha = 110
+        bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupPaint)
+        bufCanvas!!.drawColor(0x0CFFFFFF)
     }
 
     private fun pencil(c: Canvas, x: Float, y: Float, p: Float, tilt: Float, orient: Float) {
