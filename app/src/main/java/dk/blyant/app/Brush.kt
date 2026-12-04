@@ -215,6 +215,9 @@ class StrokePainter(
     private var bufCanvas: Canvas? = null
     private val pickupPaint = Paint()
     private val smudgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Mørkner kun: skubber pigment ud i lysere områder uden at viske ud. */
+    private val smudgeDark = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.DARKEN }
+    private val pickupDark = Paint().apply { blendMode = BlendMode.DARKEN }
     private val shaderMatrix = Matrix()
 
     private val mediaMul = when (s.media) {
@@ -386,13 +389,22 @@ class StrokePainter(
         val mask = RadialGradient(
             x, y, r, intArrayOf(black, black, 0), floatArrayOf(0f, lerp(0.5f, 0.15f, l), 1f), Shader.TileMode.CLAMP
         )
-        smudgePaint.shader = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
-        smudgePaint.alpha = (strength * 255).toInt()
+        val sh = ComposeShader(bs, mask, PorterDuff.Mode.DST_IN)
+        // To dele: en mørknende del, der spreder pigmentet, og en blandende del, der blødgør.
+        // Blyant blødgør mest; kul spreder mest og løfter kun lidt.
+        smudgeDark.shader = sh
+        smudgeDark.alpha = (strength * lerp(0.35f, 0.95f, l) * 255).toInt().coerceIn(0, 255)
+        c.drawCircle(x, y, r, smudgeDark)
+        smudgePaint.shader = sh
+        smudgePaint.alpha = (strength * lerp(0.45f, 0.12f, l) * 255).toInt().coerceIn(0, 255)
         c.drawCircle(x, y, r, smudgePaint)
-        pickupPaint.alpha = lerp(150f, 40f, l).toInt()
+        // Fingeren samler op: blyant skifter hurtigt farve, kul bliver "beskidt" og holder på pigmentet
+        pickupPaint.alpha = lerp(150f, 60f, l).toInt()
         bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupPaint)
+        pickupDark.alpha = lerp(0f, 140f, l).toInt()
+        if (pickupDark.alpha > 0) bufCanvas!!.drawBitmap(layer, bufR - x, bufR - y, pickupDark)
         if (l > 0.6f) {
-            bufCanvas!!.drawColor(0x0AFFFFFF)
+            bufCanvas!!.drawColor(0x04FFFFFF)
             if (rnd.nextFloat() < 0.25f) {
                 brush.dust.alpha = 15 + rnd.nextInt(35)
                 c.drawCircle(
