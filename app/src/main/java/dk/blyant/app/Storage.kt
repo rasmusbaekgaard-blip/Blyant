@@ -330,8 +330,26 @@ class DrawingStore(ctx: Context) {
             writeAtomic(File(pd, "history.bin")) { History.write(it, snap.actions) }
         }
         writeMeta(m)
-        writePageThumb(m, p)
-        if (m.coverPageMeta()?.id == p.id) writeThumb(m)
+        // Miniaturer laves direkte fra billederne i hukommelsen (ingen genindlæsning fra disken)
+        try {
+            val under = snap.under ?: if (p.hasUnder) decodeMutable(File(pd, "under.jpg")) else null
+            val list = snap.layerMetas.mapNotNull { l -> snap.layers[l.id]?.let { l to it } }
+            val full = Paper.renderPage(m.width, m.height, list, under, p.underAlpha, p.paper, p.tone, false,
+                RenderOpts(true, true, true, false))
+            if (under !== snap.under) under?.recycle()
+            val pt = scaled(full, 320)
+            writePng(File(pd, "thumb.png"), pt)
+            pt.recycle()
+            if (m.coverPageMeta()?.id == p.id) {
+                val ct = scaled(full, 480)
+                writePng(File(dir(m.id), "thumb.png"), ct)
+                ct.recycle()
+            }
+            full.recycle()
+        } catch (e: Throwable) {
+            writePageThumb(m, p)
+            if (m.coverPageMeta()?.id == p.id) writeThumb(m)
+        }
     }
 
     fun saveUnder(id: String, pid: String, bmp: Bitmap) {

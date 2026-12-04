@@ -105,14 +105,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             field = value
             underPaint.alpha = (value * 255).toInt().coerceIn(0, 255)
             dirty = true
-            invalidate()
+            invalidateCaches()
         }
     var paper = Paper.PLAIN
-        set(value) { field = value; dirty = true; invalidate() }
+        set(value) { field = value; dirty = true; invalidateCaches() }
     var tone = 0
-        set(value) { field = value; dirty = true; invalidate() }
+        set(value) { field = value; dirty = true; invalidateCaches() }
     var texture = false
-        set(value) { field = value; invalidate() }
+        set(value) { field = value; invalidateCaches() }
 
     var symmetry = 0
         set(value) { field = value; invalidate() }
@@ -129,7 +129,115 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     fun setOnion(b: Bitmap?) {
         onion?.recycle()
         onion = b
+        invalidateCaches()
+    }
+
+    // =====================================================================
+    // Visningscache (hurtig tegning)
+    //  - "Bagtæppe": papir, underlag, mønster, løgskræl og alle lag UNDER det aktive,
+    //    samlet i ét billede, der kun bygges om, når noget af det ændrer sig.
+    //  - Det aktive lag vises via små fliser, så kun de fliser, pennen har ramt,
+    //    sendes til grafikkortet igen – ikke hele laget.
+    // =====================================================================
+
+    private var backdrop: Bitmap? = null
+    private var backdropDirty = true
+    private var backdropFailed = false
+    private val tileSize = 256
+    private var tiles: Array<Bitmap?> = emptyArray()
+    private var tileCanvases: Array<Canvas?> = emptyArray()
+    private var tileDirty = BooleanArray(0)
+    private var tilesX = 0
+    private var tilesY = 0
+    private var tilesFor = Int.MIN_VALUE
+    private val copyPaint = Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC) }
+    private val srcRect = Rect()
+    private val dstRect = Rect()
+
+    /** Noget andet end en igangværende streg er ændret: byg cachen om. */
+    private fun invalidateCaches() {
+        backdropDirty = true
+        tileDirty.fill(true)
         invalidate()
+    }
+
+    private fun freeCaches() {
+        backdrop?.recycle(); backdrop = null
+        tiles.forEach { it?.recycle() }
+        tiles = emptyArray(); tileCanvases = emptyArray(); tileDirty = BooleanArray(0)
+        tilesFor = Int.MIN_VALUE
+        backdropDirty = true
+    }
+
+    private fun rebuildBackdrop(activeIdx: Int) {
+        if (backdropFailed) return
+        try {
+            val b = backdrop?.takeIf { it.width == pageW && it.height == pageH }
+                ?: Bitmap.createBitmap(pageW, pageH, Bitmap.Config.ARGB_8888).also { backdrop?.recycle(); backdrop = it }
+            val c = Canvas(b)
+            Paper.drawBackground(c, pageW, pageH, tone, texture)
+            under?.let { c.drawBitmap(it, 0f, 0f, underPaint) }
+            if (paper != Paper.PLAIN) Paper.draw(c, pageW, pageH, paper)
+            onion?.let { c.drawBitmap(it, null, android.graphics.RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()), onionPaint) }
+            for (k in 0 until activeIdx) {
+                val l = layerMetas[k]
+                if (!l.visible) continue
+                layers[l.id]?.let { c.drawBitmap(it, 0f, 0f, paintFor(l)) }
+            }
+            backdropDirty = false
+        } catch (e: OutOfMemoryError) {
+            backdrop?.recycle(); backdrop = null
+            backdropFailed = true
+        }
+    }
+
+    private fun ensureTiles(): Boolean {
+        if (tilesFor == activeLayerId && tiles.isNotEmpty()) return true
+        tiles.forEach { it?.recycle() }
+        try {
+            tilesX = (pageW + tileSize - 1) / tileSize
+            tilesY = (pageH + tileSize - 1) / tileSize
+            val n = tilesX * tilesY
+            tiles = Array(n) { i ->
+                val tw = minOf(tileSize, pageW - (i % tilesX) * tileSize)
+                val th = minOf(tileSize, pageH - (i / tilesX) * tileSize)
+                Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+            }
+            tileCanvases = Array(n) { Canvas(tiles[it]!!) }
+            tileDirty = BooleanArray(n) { true }
+            tilesFor = activeLayerId
+            return true
+        } catch (e: OutOfMemoryError) {
+            tiles.forEach { it?.recycle() }
+            tiles = emptyArray(); tileCanvases = emptyArray(); tileDirty = BooleanArray(0)
+            tilesFor = Int.MIN_VALUE
+            return false
+        }
+    }
+
+    private fun markDirty(l: Float, t: Float, r: Float, b: Float) {
+        if (tileDirty.isEmpty()) return
+        val x0 = (l / tileSize).toInt().coerceIn(0, tilesX - 1)
+        val x1 = (r / tileSize).toInt().coerceIn(0, tilesX - 1)
+        val y0 = (t / tileSize).toInt().coerceIn(0, tilesY - 1)
+        val y1 = (b / tileSize).toInt().coerceIn(0, tilesY - 1)
+        for (y in y0..y1) for (x in x0..x1) tileDirty[y * tilesX + x] = true
+    }
+
+    /** Tegn det aktive lag via fliserne (kun ramte fliser kopieres). */
+    private fun drawActiveTiles(canvas: Canvas, master: Bitmap, paint: Paint) {
+        for (i in tiles.indices) {
+            val tile = tiles[i] ?: continue
+            val tx = (i % tilesX) * tileSize
+            val ty = (i / tilesX) * tileSize
+            if (tileDirty[i]) {
+                srcRect.set(tx, ty, tx + tile.width, ty + tile.height)
+                dstRect.set(0, 0, tile.width, tile.height)
+                tileCanvases[i]?.drawBitmap(master, srcRect, dstRect, copyPaint)
+                tileDirty[i] = false
+            }
+            canvas.drawBitmap(tile, tx.toFloat(), ty.toFloat(), paint)
+        }
     }
     var perspective = 0
         set(value) {
@@ -349,6 +457,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         actions.clear()
         redoStack.clear()
 
+        freeCaches()
+        backdropFailed = false
         layerMetas.clear()
         layerMetas.addAll(page.layers.map { it.copy() })
         val ref = pb.layers.values.firstOrNull()
@@ -404,6 +514,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         else b.copy(Bitmap.Config.ARGB_8888, true).also { b.recycle() }
 
     fun setUnderlay(bmp: Bitmap) {
+        invalidateCaches()
         under?.recycle()
         under = bmp
         underState = 1
@@ -412,6 +523,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     fun removeUnderlay() {
+        invalidateCaches()
         if (under == null) return
         under?.recycle()
         under = null
@@ -470,6 +582,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun layersChanged() {
         layerPaints.clear()
+        invalidateCaches()
         dirty = true
         invalidate()
         onLayersChanged?.invoke()
@@ -482,6 +595,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val i = layerMetas.indexOfFirst { it.id == activeLayerId }
         val next = layerMetas[(i - 1 + layerMetas.size) % layerMetas.size] // nedad, så Streg → Skitse
         activeLayerId = next.id
+        invalidateCaches()
         if (!next.visible) { next.visible = true; layersChanged() }
         onLayersChanged?.invoke()
         return next
@@ -490,6 +604,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     fun setActiveLayer(id: Int) {
         commitSelection()
         activeLayerId = id
+        invalidateCaches()
         onLayersChanged?.invoke()
     }
 
@@ -654,14 +769,24 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val sc = currentScale()
         canvas.save()
         canvas.concat(viewMatrix)
-        Paper.drawBackground(canvas, pageW, pageH, tone, texture)
-        under?.let { canvas.drawBitmap(it, 0f, 0f, underPaint) }
-        if (paper != Paper.PLAIN) Paper.draw(canvas, pageW, pageH, paper)
-        onion?.let { canvas.drawBitmap(it, null, android.graphics.RectF(0f, 0f, w, h), onionPaint) }
-        for (l in layerMetas) {
+        val activeIdx = layerMetas.indexOfFirst { it.id == activeLayerId }.coerceAtLeast(0)
+        if (backdropDirty) rebuildBackdrop(activeIdx)
+        val bd = backdrop
+        val useCache = bd != null && !backdropDirty
+        if (useCache) {
+            canvas.drawBitmap(bd!!, 0f, 0f, null)
+        } else {
+            Paper.drawBackground(canvas, pageW, pageH, tone, texture)
+            under?.let { canvas.drawBitmap(it, 0f, 0f, underPaint) }
+            if (paper != Paper.PLAIN) Paper.draw(canvas, pageW, pageH, paper)
+            onion?.let { canvas.drawBitmap(it, null, android.graphics.RectF(0f, 0f, w, h), onionPaint) }
+        }
+        for ((k, l) in layerMetas.withIndex()) {
+            if (useCache && k < activeIdx) continue
             if (!l.visible) continue
             val b = layers[l.id] ?: continue
-            canvas.drawBitmap(b, 0f, 0f, paintFor(l))
+            if (k == activeIdx && ensureTiles()) drawActiveTiles(canvas, b, paintFor(l))
+            else canvas.drawBitmap(b, 0f, 0f, paintFor(l))
             if (selActive && selLayer == l.id) selSrc?.let { Transforms.place(canvas, it, selRect, selMatrix, l.isLight) }
         }
 
@@ -837,6 +962,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     private fun liftSelection(pts: FloatArray) {
+        invalidateCaches()
         val l = layers[activeLayerId] ?: return
         val c = canvases[activeLayerId] ?: return
         val path = Transforms.pathOf(pts)
@@ -1083,6 +1209,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val other = layerMetas.reversed().firstOrNull { it.visible && !it.locked && it.id != activeLayerId && layerHasContent(it.id, x, y, r) }
             ?: return
         activeLayerId = other.id
+        invalidateCaches()
         onLayersChanged?.invoke()
         onMessage?.invoke("Arbejder på laget \"${other.name}\"")
     }
@@ -1126,6 +1253,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         )
         current = st
         currentLayer = activeLayerId
+        dirtyFrom = 0
         painter = StrokePainter(brush, st, layer, masks[activeLayerId], isLightLayer(activeLayerId))
         activePointerId = e.getPointerId(i)
         currentIsPen = pen
@@ -1214,6 +1342,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (d[0] < 0 || d[1] < 0 || d[0] >= pageW || d[1] >= pageH) return
         val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone, color, fillGap)
         Fill.apply(l, c, a, brush, isLightLayer(activeLayerId))
+        invalidateCaches()
         actions.add(a)
         redoStack.clear()
         dirty = true
@@ -1489,9 +1618,15 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 removeCallbacks(hoverRunnable)
             }
         }
-        invalidate()
+        // Gentegn kun, når markøren faktisk vises (viskelæder m.fl.) eller pentest er slået til
+        val showsCursor = cursorTool in listOf(ToolId.ERASER, ToolId.SMUDGE, ToolId.KNEAD, ToolId.BLEND, ToolId.WATER)
+        if (debug || showsCursor || wasCursor != showsCursor || e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) invalidate()
+        wasCursor = showsCursor && cursorVisible
         return true
     }
+
+    private var wasCursor = false
+
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         val a = e.actionMasked
@@ -1686,9 +1821,25 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     // ---------- Streg færdig / annulleret ----------
 
+    private var dirtyFrom = 0
+
     private fun paintCurrent() {
         val c = canvases[currentLayer] ?: return
+        val st = current
         painter?.paintNew(c)
+        if (st == null || currentLayer != activeLayerId) { invalidateCaches(); return }
+        if (st.sym != 0) { tileDirty.fill(true); dirtyFrom = st.count; return }
+        if (dirtyFrom > st.count) dirtyFrom = 0
+        val from = (dirtyFrom - 1).coerceAtLeast(0)
+        if (from >= st.count) return
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (i in from until st.count) {
+            l = minOf(l, st.xs[i]); r = maxOf(r, st.xs[i])
+            t = minOf(t, st.ys[i]); b = maxOf(b, st.ys[i])
+        }
+        val pad = st.size * 7f + 8f
+        markDirty(l - pad, t - pad, r + pad, b + pad)
+        dirtyFrom = st.count
     }
 
     private fun finishStroke() {
@@ -1776,6 +1927,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     private fun applyAction(a: Action) {
+        invalidateCaches()
         val id = layerOf(a)
         val l = layers[id] ?: return
         val c = canvases[id] ?: return
@@ -1790,6 +1942,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     fun clearLayer(id: Int = activeLayerId) {
         if (current != null) return
+        invalidateCaches()
         commitSelection()
         if (layerMetas.firstOrNull { it.id == id }?.locked == true) {
             onMessage?.invoke("Laget er låst")
@@ -1846,6 +1999,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     private fun redrawLayerInner(layer: Int) {
+        invalidateCaches()
         val bmp = layers[layer] ?: return
         val c = canvases[layer] ?: return
         val n = actions.size
