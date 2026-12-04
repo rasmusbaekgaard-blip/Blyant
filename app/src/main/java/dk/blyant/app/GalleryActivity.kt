@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.GridView
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -20,12 +21,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Oversigt over gemte tegninger. Tryk = åbn. Langt tryk = vælg flere. */
+/** Oversigt over notesbøger. Tryk = åbn. Langt tryk = vælg flere. */
 class GalleryActivity : BaseExportActivity() {
 
     private lateinit var store: DrawingStore
     private lateinit var prefs: Prefs
-    private val items = ArrayList<DrawingMeta>()
+    private val items = ArrayList<NotebookMeta>()
     private val selected = LinkedHashSet<String>()
     private val thumbs = HashMap<String, Bitmap>()
     private val deleted = ArrayList<String>()
@@ -35,6 +36,7 @@ class GalleryActivity : BaseExportActivity() {
     private lateinit var adapter: Adapter
     private lateinit var titleTv: TextView
     private lateinit var btnSelect: Button
+    private lateinit var btnRename: Button
     private lateinit var selectionButtons: List<Button>
 
     private val dateFmt = SimpleDateFormat("d. MMM yyyy  HH:mm", Locale("da", "DK"))
@@ -60,14 +62,17 @@ class GalleryActivity : BaseExportActivity() {
             setPadding(dp(12), 0, dp(16), 0)
         }
         btnSelect = toolButton("Vælg") { setSelecting(!selecting) }
-        val btnPdf = toolButton("PDF af valgte") { pdfSelected() }
-        val btnShare = toolButton("Del valgte") { shareSelected() }
-        val btnMail = toolButton("Mail valgte") { mailSelected() }
-        val btnDelete = toolButton("Slet valgte") { deleteSelected() }
-        selectionButtons = listOf(btnPdf, btnShare, btnMail, btnDelete)
+        btnRename = toolButton("Omdøb") { renameSelected() }
+        selectionButtons = listOf(
+            btnRename,
+            toolButton("PDF af valgte") { pdfSelected() },
+            toolButton("Del som PDF") { shareSelected(false) },
+            toolButton("Mail som PDF") { shareSelected(true) },
+            toolButton("Slet valgte") { deleteSelected() }
+        )
 
         bar.addView(toolButton("← Tilbage") { finish() })
-        bar.addView(toolButton("+ Ny tegning") { finishWith(Intent().putExtra("new", true)) })
+        bar.addView(toolButton("+ Ny notesbog") { finishWith(Intent().putExtra("new", true)) })
         bar.addView(titleTv)
         bar.addView(btnSelect)
         selectionButtons.forEach { bar.addView(it) }
@@ -154,57 +159,96 @@ class GalleryActivity : BaseExportActivity() {
     }
 
     private fun updateBar() {
-        titleTv.text = if (selecting) "${selected.size} valgt" else "Tegninger (${items.size})"
+        titleTv.text = if (selecting) "${selected.size} valgt" else "Notesbøger (${items.size})"
         btnSelect.text = if (selecting) "Færdig" else "Vælg"
         selectionButtons.forEach {
+            val enabled = if (it === btnRename) selected.size == 1 else selected.isNotEmpty()
             it.visibility = if (selecting) View.VISIBLE else View.GONE
-            it.isEnabled = selected.isNotEmpty()
-            it.alpha = if (selected.isNotEmpty()) 1f else 0.35f
+            it.isEnabled = enabled
+            it.alpha = if (enabled) 1f else 0.35f
         }
     }
+
+    private fun titleOf(m: NotebookMeta) = m.title.ifBlank { "Notesbog" }
+
+    private fun safeName(m: NotebookMeta) =
+        titleOf(m).replace(Regex("[^\\p{L}\\p{N} ._-]"), "") + "_" + m.id.take(15)
 
     // ---------- Handlinger på valgte ----------
 
-    private fun selectedIds() = items.map { it.id }.filter { it in selected }
+    private fun selectedMetas() = items.filter { it.id in selected }
+
+    private fun opts() = RenderOpts(
+        prefs.exportBackground, prefs.exportUnder, prefs.exportSketch, prefs.exportCrop,
+        prefs.sketchOpacity, prefs.sketchBlue
+    )
 
     private fun pdfSelected() {
-        val ids = selectedIds()
-        if (ids.isEmpty()) return
-        val bg = prefs.exportBackground
-        val crop = prefs.exportCrop
-        createDocument("application/pdf", "Tegninger_${fileBase().removePrefix("Tegning_")}.pdf") { out ->
-            writePdf(out, ids.map { id -> { store.loadComposite(id, bg, crop) } })
+        val metas = selectedMetas().map { it.copy() }
+        if (metas.isEmpty()) return
+        val o = opts()
+        val name = if (metas.size == 1) safeName(metas[0]) else "Notesbøger_${fileBase().removePrefix("Tegning_")}"
+        createDocument("application/pdf", "$name.pdf") { out ->
+            writePdf(out, metas.flatMap { m -> m.pages.map { p -> { store.renderPage(m, p, o) } } })
         }
     }
 
-    private fun exportSelected(done: (List<File>) -> Unit) {
-        val ids = selectedIds()
-        if (ids.isEmpty()) return
-        val bg = prefs.exportBackground
-        val crop = prefs.exportCrop
+    private fun shareSelected(mail: Boolean) {
+        val metas = selectedMetas().map { it.copy() }
+        if (metas.isEmpty()) return
+        val o = opts()
+        toast("Forbereder PDF…")
         io.execute {
-            val dir = exportDir(true)
-            val files = ids.mapNotNull { id ->
-                store.loadComposite(id, bg, crop)?.let { bmp ->
-                    writePng(bmp, File(dir, "Tegning_$id.png")).also { bmp.recycle() }
+            try {
+                val dir = exportDir(true)
+                val files = metas.map { m ->
+                    File(dir, "${safeName(m)}.pdf").also { f ->
+                        f.outputStream().use { out ->
+                            writePdf(out, m.pages.map { p -> { store.renderPage(m, p, o) } })
+                        }
+                    }
+                }
+                runOnUiThread {
+                    if (mail && files.size == 1) mailFile(files[0], "application/pdf")
+                    else shareFiles(files, "application/pdf")
+                }
+            } catch (e: Exception) {
+                toast("Noget gik galt: ${e.message}")
+            }
+        }
+    }
+
+    private fun renameSelected() {
+        val m = selectedMetas().singleOrNull() ?: return
+        val input = EditText(this).apply {
+            setText(m.title)
+            hint = "Fx Skitser december"
+            setSingleLine()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Omdøb notesbog")
+            .setView(LinearLayout(this).apply {
+                setPadding(dp(24), dp(8), dp(24), 0)
+                addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            })
+            .setNegativeButton("Annullér", null)
+            .setPositiveButton("Gem") { _, _ ->
+                m.title = input.text.toString().trim()
+                val copy = m.copy()
+                io.execute {
+                    store.writeMeta(copy)
+                    runOnUiThread { reload() }
                 }
             }
-            runOnUiThread { done(files) }
-        }
-    }
-
-    private fun shareSelected() = exportSelected { shareFiles(it, "image/png") }
-
-    private fun mailSelected() = exportSelected { files ->
-        if (files.size == 1) mailFile(files[0], "image/png") else shareFiles(files, "image/png")
+            .show()
     }
 
     private fun deleteSelected() {
-        val ids = selectedIds()
+        val ids = selectedMetas().map { it.id }
         if (ids.isEmpty()) return
         AlertDialog.Builder(this)
-            .setTitle("Slet ${ids.size} tegning${if (ids.size == 1) "" else "er"}?")
-            .setMessage("Det kan ikke fortrydes.")
+            .setTitle("Slet ${ids.size} notesbog${if (ids.size == 1) "" else "er"}?")
+            .setMessage("Alle sider slettes. Det kan ikke fortrydes.")
             .setNegativeButton("Annullér", null)
             .setPositiveButton("Slet") { _, _ ->
                 deleted.addAll(ids)
@@ -236,19 +280,26 @@ class GalleryActivity : BaseExportActivity() {
                     setBackgroundColor(Color.WHITE)
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(160)))
                 addView(TextView(context).apply {
-                    textSize = 14f
-                    setTextColor(0xFF333333.toInt())
+                    textSize = 15f
+                    setTextColor(0xFF111111.toInt())
                     setPadding(0, dp(6), 0, 0)
+                })
+                addView(TextView(context).apply {
+                    textSize = 13f
+                    setTextColor(0xFF666666.toInt())
                 })
             }
             val m = items[position]
             val img = cell.getChildAt(0) as ImageView
-            val tv = cell.getChildAt(1) as TextView
+            val title = cell.getChildAt(1) as TextView
+            val sub = cell.getChildAt(2) as TextView
             img.setImageBitmap(thumbs[m.id])
             val sel = m.id in selected
             val prefix = if (selecting) (if (sel) "✓  " else "○  ") else ""
-            val suffix = if (m.id == currentId) "   • åben nu" else ""
-            tv.text = prefix + dateFmt.format(Date(m.updated)) + suffix
+            val open = if (m.id == currentId) "  • åben nu" else ""
+            title.text = prefix + titleOf(m) + open
+            val n = m.pages.size
+            sub.text = "$n side${if (n == 1) "" else "r"}  ·  ${dateFmt.format(Date(m.updated))}"
             cell.setBackgroundColor(if (sel) 0xFFBFD9FF.toInt() else 0xFFFFFFFF.toInt())
             return cell
         }

@@ -1,4 +1,4 @@
-# Blyant 2
+# Blyant 3
 
 Tegne-app til Android-tablet med stylus (Lenovo Tab P11 Pro Gen 2 + Precision Pen 3).
 
@@ -11,3 +11,5 @@ Tegne-app til Android-tablet med stylus (Lenovo Tab P11 Pro Gen 2 + Precision Pe
 - Flere tegninger med miniatureoversigt
 - Eksport: PNG/PDF, Drive/Filer, del, mail, print, auto-mappe, beskæring
 - Indstillinger: tryk-kurve, minimumstryk, stabilisering og pentest
+- Notesbøger med sider, lag (skitse/rent), underlag fra foto eller PDF (arbejdsark)
+- Former (hold pennen stille), lineal, favoritter, fuld skærm

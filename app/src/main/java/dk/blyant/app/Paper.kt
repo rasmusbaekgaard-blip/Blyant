@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import kotlin.math.max
@@ -26,8 +28,10 @@ object Paper {
     private var dotsKey = ""
     private var dots = FloatArray(0)
 
+    @Synchronized
     fun draw(c: Canvas, w: Int, h: Int, type: Int) {
-        val fw = w.toFloat(); val fh = h.toFloat()
+        val fw = w.toFloat()
+        val fh = h.toFloat()
         when (type) {
             LINES -> {
                 val s = fh / 22f
@@ -62,39 +66,66 @@ object Paper {
         }
     }
 
-    private val multiply = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.MULTIPLY }
+    fun multiplyPaint() = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = BlendMode.MULTIPLY }
 
-    /** Laver det billede, der eksporteres: med/uden papirmønster, evt. beskåret. */
-    fun render(layer: Bitmap, paper: Int, withBackground: Boolean, crop: Boolean): Bitmap {
-        val r = if (crop) contentBounds(layer) else Rect(0, 0, layer.width, layer.height)
+    /** Skitselaget: ganges på, med gennemsigtighed og evt. farvet blåt. */
+    fun sketchPaint(opacity: Float, blue: Boolean) = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        blendMode = BlendMode.MULTIPLY
+        alpha = (opacity * 255).toInt().coerceIn(0, 255)
+        if (blue) {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        0.75f, 0f, 0f, 0f, 64f,
+                        0f, 0.5f, 0f, 0f, 128f,
+                        0f, 0f, 0f, 0f, 255f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+    }
+
+    /** Sætter en side sammen: underlag, papirmønster, skitse og rent lag. */
+    fun renderPage(
+        ink: Bitmap, sketch: Bitmap?, under: Bitmap?, underAlpha: Float, paperType: Int, o: RenderOpts
+    ): Bitmap {
+        val useSketch = o.sketch && sketch != null
+        val r = if (o.crop) contentBounds(ink, if (useSketch) sketch else null)
+        else Rect(0, 0, ink.width, ink.height)
         val out = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         c.translate(-r.left.toFloat(), -r.top.toFloat())
         c.drawColor(Color.WHITE)
-        if (withBackground && paper != PLAIN) {
-            draw(c, layer.width, layer.height, paper)
-            c.drawBitmap(layer, 0f, 0f, multiply)
-        } else {
-            c.drawBitmap(layer, 0f, 0f, null)
+        if (o.under && under != null) {
+            c.drawBitmap(under, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (underAlpha * 255).toInt().coerceIn(0, 255)
+            })
         }
+        if (o.paper && paperType != PLAIN) draw(c, ink.width, ink.height, paperType)
+        if (useSketch) c.drawBitmap(sketch!!, 0f, 0f, sketchPaint(o.sketchOpacity, o.sketchBlue))
+        c.drawBitmap(ink, 0f, 0f, multiplyPaint())
         return out
     }
 
     /** Område med streger + lidt luft. Hele siden hvis den er tom. */
-    fun contentBounds(layer: Bitmap, pad: Int = 40): Rect {
-        val w = layer.width; val h = layer.height
+    fun contentBounds(a: Bitmap, b: Bitmap?, pad: Int = 40): Rect {
+        val w = a.width
+        val h = a.height
         val row = IntArray(w)
         var minX = w; var minY = h; var maxX = -1; var maxY = -1
-        for (y in 0 until h) {
-            layer.getPixels(row, 0, w, 0, y, w, 1)
-            for (x in 0 until w) {
-                val c = row[x]
-                val dark = min(min((c shr 16) and 0xFF, (c shr 8) and 0xFF), c and 0xFF) < 240
-                if (dark) {
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    maxY = y
+        for (bmp in listOfNotNull(a, b)) {
+            for (y in 0 until h) {
+                bmp.getPixels(row, 0, w, 0, y, w, 1)
+                for (x in 0 until w) {
+                    val c = row[x]
+                    val dark = min(min((c shr 16) and 0xFF, (c shr 8) and 0xFF), c and 0xFF) < 240
+                    if (dark) {
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
                 }
             }
         }

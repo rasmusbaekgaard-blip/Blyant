@@ -3,6 +3,8 @@ package dk.blyant.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -10,14 +12,76 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
-class DrawingMeta(val id: String, val width: Int, val height: Int, val paper: Int, val updated: Long)
+class PageMeta(val id: String, var paper: Int, var hasUnder: Boolean, var underAlpha: Float)
 
-/** Tegninger gemmes i app'ens egen mappe: drawing.png, thumb.png og meta.json pr. tegning. */
+class NotebookMeta(
+    val id: String,
+    var title: String,
+    val width: Int,
+    val height: Int,
+    var updated: Long,
+    val pages: MutableList<PageMeta>
+) {
+    fun copy() = NotebookMeta(
+        id, title, width, height, updated,
+        pages.map { PageMeta(it.id, it.paper, it.hasUnder, it.underAlpha) }.toMutableList()
+    )
+
+    fun toJson(): String {
+        val arr = JSONArray()
+        pages.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("paper", it.paper)
+                    .put("under", it.hasUnder).put("underAlpha", it.underAlpha.toDouble())
+            )
+        }
+        return JSONObject().put("w", width).put("h", height).put("title", title)
+            .put("updated", updated).put("pages", arr).toString()
+    }
+
+    companion object {
+        fun fromJson(id: String, j: JSONObject): NotebookMeta {
+            val arr = j.getJSONArray("pages")
+            val pages = (0 until arr.length()).map {
+                val p = arr.getJSONObject(it)
+                PageMeta(
+                    p.getString("id"), p.optInt("paper"), p.optBoolean("under"),
+                    p.optDouble("underAlpha", 0.5).toFloat()
+                )
+            }.toMutableList()
+            return NotebookMeta(id, j.optString("title"), j.getInt("w"), j.getInt("h"), j.optLong("updated"), pages)
+        }
+    }
+}
+
+class PageBitmaps(val ink: Bitmap, val sketch: Bitmap, val under: Bitmap?)
+
+/** underState: 0 = uændret, 1 = nyt underlag, 2 = underlag fjernet. */
+class PageSnapshot(val ink: Bitmap, val sketch: Bitmap, val under: Bitmap?, val underState: Int) {
+    fun recycle() {
+        ink.recycle(); sketch.recycle(); under?.recycle()
+    }
+}
+
+class RenderOpts(
+    val paper: Boolean,
+    val under: Boolean,
+    val sketch: Boolean,
+    val crop: Boolean,
+    val sketchOpacity: Float,
+    val sketchBlue: Boolean
+)
+
+/**
+ * Notesbøger: drawings/<id>/meta.json + thumb.png + pages/<side>/ink.png, sketch.png, under.jpg
+ * Ældre enkelt-tegninger (drawing.png) flyttes automatisk ind som side 1.
+ */
 class DrawingStore(ctx: Context) {
     companion object {
         /** Én fælles baggrundstråd, så gem/indlæs aldrig overlapper. */
@@ -27,22 +91,42 @@ class DrawingStore(ctx: Context) {
     private val root = File(ctx.filesDir, "drawings").apply { mkdirs() }
 
     fun newId(): String = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.ROOT).format(Date())
+    fun newPageId(): String = "p" + UUID.randomUUID().toString().take(8)
 
     private fun dir(id: String) = File(root, id)
+    private fun pageDir(id: String, pid: String) = File(dir(id), "pages/$pid")
 
-    fun exists(id: String) = File(dir(id), "drawing.png").exists()
+    fun create(w: Int, h: Int, paper: Int) = NotebookMeta(
+        newId(), "", w, h, System.currentTimeMillis(),
+        mutableListOf(PageMeta(newPageId(), paper, false, 0.5f))
+    )
 
-    fun list(): List<DrawingMeta> =
-        (root.listFiles() ?: emptyArray()).mapNotNull { readMeta(it.name) }.sortedByDescending { it.updated }
+    fun list(): List<NotebookMeta> =
+        (root.listFiles() ?: emptyArray()).mapNotNull { read(it.name) }.sortedByDescending { it.updated }
 
-    fun readMeta(id: String): DrawingMeta? = try {
+    fun read(id: String): NotebookMeta? = try {
         val j = JSONObject(File(dir(id), "meta.json").readText())
-        DrawingMeta(id, j.getInt("w"), j.getInt("h"), j.optInt("paper"), j.optLong("updated"))
+        if (!j.has("pages")) migrate(id, j) else NotebookMeta.fromJson(id, j)
     } catch (e: Exception) {
         null
     }
 
+    private fun migrate(id: String, j: JSONObject): NotebookMeta? {
+        val old = File(dir(id), "drawing.png")
+        if (!old.exists()) return null
+        val pid = "p1"
+        val pd = pageDir(id, pid).apply { mkdirs() }
+        if (!old.renameTo(File(pd, "ink.png"))) return null
+        val m = NotebookMeta(
+            id, "", j.getInt("w"), j.getInt("h"), j.optLong("updated"),
+            mutableListOf(PageMeta(pid, j.optInt("paper"), false, 0.5f))
+        )
+        writeText(File(dir(id), "meta.json"), m.toJson())
+        return m
+    }
+
     private fun writeAtomic(f: File, block: (OutputStream) -> Unit) {
+        f.parentFile?.mkdirs()
         val tmp = File(f.parentFile, f.name + ".tmp")
         FileOutputStream(tmp).use(block)
         if (!tmp.renameTo(f)) {
@@ -50,37 +134,76 @@ class DrawingStore(ctx: Context) {
         }
     }
 
-    fun save(id: String, layer: Bitmap, paper: Int) {
-        val d = dir(id).apply { mkdirs() }
-        writeAtomic(File(d, "drawing.png")) { layer.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        val full = Paper.render(layer, paper, true, false)
-        val tw = 480
-        val th = (layer.height.toLong() * tw / layer.width).toInt().coerceAtLeast(1)
-        val thumb = Bitmap.createScaledBitmap(full, tw, th, true)
-        full.recycle()
-        writeAtomic(File(d, "thumb.png")) { thumb.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        thumb.recycle()
-        val meta = JSONObject()
-            .put("w", layer.width).put("h", layer.height)
-            .put("paper", paper).put("updated", System.currentTimeMillis())
-        writeAtomic(File(d, "meta.json")) { it.write(meta.toString().toByteArray()) }
+    private fun writeText(f: File, s: String) = writeAtomic(f) { it.write(s.toByteArray()) }
+
+    fun writeMeta(m: NotebookMeta) {
+        m.updated = System.currentTimeMillis()
+        writeText(File(dir(m.id), "meta.json"), m.toJson())
+        if (!File(dir(m.id), "thumb.png").exists()) writeThumb(m)
     }
 
-    fun load(id: String): Pair<Bitmap, DrawingMeta>? {
-        val meta = readMeta(id) ?: return null
+    private fun blank(w: Int, h: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+        eraseColor(Color.WHITE)
+    }
+
+    private fun decodeMutable(f: File): Bitmap? {
+        if (!f.exists()) return null
         val opts = BitmapFactory.Options().apply {
             inMutable = true
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bmp = BitmapFactory.decodeFile(File(dir(id), "drawing.png").path, opts) ?: return null
-        return bmp to meta
+        return BitmapFactory.decodeFile(f.path, opts)
     }
 
-    fun loadComposite(id: String, withBackground: Boolean, crop: Boolean): Bitmap? {
-        val (bmp, meta) = load(id) ?: return null
-        val out = Paper.render(bmp, meta.paper, withBackground, crop)
-        bmp.recycle()
+    fun loadPage(id: String, w: Int, h: Int, pid: String, hasUnder: Boolean): PageBitmaps {
+        val pd = pageDir(id, pid)
+        val ink = decodeMutable(File(pd, "ink.png")) ?: blank(w, h)
+        val sketch = decodeMutable(File(pd, "sketch.png")) ?: blank(w, h)
+        val under = if (hasUnder) decodeMutable(File(pd, "under.jpg")) else null
+        return PageBitmaps(ink, sketch, under)
+    }
+
+    fun savePage(m: NotebookMeta, index: Int, snap: PageSnapshot) {
+        val p = m.pages.getOrNull(index) ?: return
+        val pd = pageDir(m.id, p.id)
+        writeAtomic(File(pd, "ink.png")) { snap.ink.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        writeAtomic(File(pd, "sketch.png")) { snap.sketch.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        when (snap.underState) {
+            1 -> snap.under?.let { u ->
+                writeAtomic(File(pd, "under.jpg")) { u.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            }
+            2 -> File(pd, "under.jpg").delete()
+        }
+        writeMeta(m)
+        if (index == 0) writeThumb(m)
+    }
+
+    fun saveUnder(id: String, pid: String, bmp: Bitmap) {
+        writeAtomic(File(pageDir(id, pid), "under.jpg")) { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+    }
+
+    fun deletePage(m: NotebookMeta, pid: String) {
+        pageDir(m.id, pid).deleteRecursively()
+        writeMeta(m)
+        writeThumb(m)
+    }
+
+    fun renderPage(m: NotebookMeta, p: PageMeta, opts: RenderOpts): Bitmap {
+        val pb = loadPage(m.id, m.width, m.height, p.id, p.hasUnder)
+        val out = Paper.renderPage(pb.ink, pb.sketch, pb.under, p.underAlpha, p.paper, opts)
+        pb.ink.recycle(); pb.sketch.recycle(); pb.under?.recycle()
         return out
+    }
+
+    fun writeThumb(m: NotebookMeta) {
+        val p = m.pages.firstOrNull() ?: return
+        val full = renderPage(m, p, RenderOpts(true, true, true, false, 0.6f, true))
+        val tw = 480
+        val th = (full.height.toLong() * tw / full.width).toInt().coerceAtLeast(1)
+        val t = Bitmap.createScaledBitmap(full, tw, th, true)
+        full.recycle()
+        writeAtomic(File(dir(m.id), "thumb.png")) { t.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        t.recycle()
     }
 
     fun thumb(id: String): Bitmap? = BitmapFactory.decodeFile(File(dir(id), "thumb.png").path)
@@ -135,9 +258,18 @@ class Prefs(ctx: Context) {
     var sideButton by IntPref("sideButton", 0)
     var onlyStylus by BoolPref("onlyStylus", true)
     var debug by BoolPref("debug", false)
+    var shapes by BoolPref("shapes", true)
+    var sketchVisible by BoolPref("sketchVisible", true)
+    var sketchOpacity by FloatPref("sketchOpacity", 0.6f)
+    var sketchBlue by BoolPref("sketchBlue", true)
     var exportBackground by BoolPref("exportBg", true)
+    var exportUnder by BoolPref("exportUnder", true)
+    var exportSketch by BoolPref("exportSketch", false)
     var exportCrop by BoolPref("exportCrop", false)
     var autoFolder by StringPref("autoFolder")
     var currentId by StringPref("currentId")
     var defaultPaper by IntPref("defaultPaper", Paper.PLAIN)
+
+    fun getFav(i: Int): String? = sp.getString("fav$i", null)
+    fun setFav(i: Int, v: String?) = sp.edit().putString("fav$i", v).apply()
 }
