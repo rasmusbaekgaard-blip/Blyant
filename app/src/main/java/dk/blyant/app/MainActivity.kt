@@ -497,11 +497,35 @@ class MainActivity : BaseExportActivity() {
                     cornerRadius = 8 * density; setColor(Color.WHITE); setStroke(dp(1), 0xFFE0E0E0.toInt())
                 }
             }
-            col.addView(sectionTitle("Farve"))
-            col.addView(chipRow(
-                btn(Icons.colorDot(drawing.color), Palette.nameOf(drawing.color)) { showColorPanel() },
-                btn(Icons.add(), "Skift farve …") { showColorPanel() }
-            ))
+            col.addView(sectionTitle("Farve  (tryk for at vælge)"))
+            val tipDots = ArrayList<ColorDot>()
+            fun tipDot(c: Int): ColorDot = ColorDot(this, c).apply {
+                selectedState = drawing.color == c
+                setOnClickListener {
+                    val kindBefore = scaleKind()
+                    pickColor(c)
+                    tipDots.forEach { d -> d.selectedState = d.color == c }
+                    preview.color = c
+                    if (scaleKind() != kindBefore) showTipPanel()
+                }
+            }.also { tipDots.add(it) }
+            // Grafit, hvid, egen farve og gemte farver
+            val quickRow = chipRow()
+            val quickColors = (listOf(0, Color.WHITE, prefs.lastCustom) + prefs.customColors).distinct()
+            for (c in quickColors) {
+                quickRow.addView(tipDot(c), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+            }
+            quickRow.addView(btn(Icons.colorDot(prefs.lastCustom), "Farvehjul …") { showColorPanel() })
+            col.addView(quickRow)
+            // De 24 farveblyanter
+            for (rowIdx in 0 until 3) {
+                val row = chipRow()
+                for (k in 0 until 8) {
+                    row.addView(tipDot(Palette.colors[rowIdx * 8 + k]),
+                        LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+                }
+                col.addView(row)
+            }
             col.addView(sectionTitle("Materiale"))
             val mChips = ArrayList<ToolBtn>()
             val mIcons = listOf(Icons.tip(TIP_GRAYS[drawing.hardness.coerceIn(0, 4)]), Icons.stick(), Icons.charcoal())
