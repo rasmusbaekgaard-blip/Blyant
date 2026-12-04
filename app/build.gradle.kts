@@ -11,8 +11,19 @@ android {
         applicationId = "dk.blyant.app"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = run + 1
+        versionName = "2.0.$run"
+    }
+
+    // Fast nøgle, så nye versioner kan installeres oven på de gamle.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("blyant-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
@@ -31,4 +42,5 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.print:print:1.0.0")
 }

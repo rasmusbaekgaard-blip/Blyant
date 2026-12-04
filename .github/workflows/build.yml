@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,8 +21,30 @@ jobs:
         with:
           gradle-version: '8.7'
       - name: Byg debug-APK
-        run: gradle assembleDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --console=plain 2>&1 | tee build.log
+      - name: Gem byggelog ved fejl
+        if: failure()
+        run: |
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git checkout --orphan build-log
+          git rm -rf --cached . > /dev/null
+          git add -f build.log
+          git commit -m "Byggelog"
+          git push -f origin build-log
+      - name: Klargør APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Blyant.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Blyant-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: Blyant.apk
+      - name: Udgiv som release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Blyant ${{ github.run_number }}
+          files: Blyant.apk
+          make_latest: true

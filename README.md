@@ -1,14 +1,13 @@
-# Blyant
+# Blyant 2
 
-Simpel tegne-app til Android-tablet med stylus (Lenovo Tab P11 Pro Gen 2 + Precision Pen 3).
+Tegne-app til Android-tablet med stylus (Lenovo Tab P11 Pro Gen 2 + Precision Pen 3).
 
-- Trykfølsom blyant med papirkorn, sort på hvid
-- Viskelæder (knap i værktøjslinjen, eller hold pennens sideknap inde)
-- Fortryd / Gendan / Ryd (Ryd kan fortrydes)
-- Gem: PNG i Billeder/Blyant · Del: Androids del-menu
-- "Kun pen": fingre og håndflade ignoreres
-- Tegningen autogemmes når app'en lukkes
+**Hent nyeste APK:** https://github.com/rasmusbaekgaard-blip/Blyant/releases/latest/download/Blyant.apk
 
-## Byg
-Push til `main` på GitHub → Actions → "Byg APK" → hent `Blyant-apk`.
-Eller åbn mappen i Android Studio og kør.
+- Blyant med tryk, hårdhed 2H–6B, papirkorn og skravering, når pennen holdes skråt
+- Viskelæder og udtværing (sideknappen kan sættes til en af dem)
+- Zoom og flyt med fingrene; to fingre trykker fortryd, tre fingre trykker gendan
+- Papir: hvid, linjer, tern, prikker
+- Flere tegninger med miniatureoversigt
+- Eksport: PNG/PDF, Drive/Filer, del, mail, print, auto-mappe, beskæring
+- Indstillinger: tryk-kurve, minimumstryk, stabilisering og pentest
