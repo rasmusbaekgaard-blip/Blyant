@@ -749,6 +749,28 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         return true
     }
 
+    /**
+     * Gør skitselaget aktivt (opretter det nederst, hvis siden ikke har et).
+     * Returnerer laget, eller null hvis det ikke kunne bruges.
+     */
+    fun ensureSketchLayer(): LayerMeta? {
+        var sk = layerMetas.firstOrNull { it.isSketch }
+        if (sk == null) {
+            val l = addLayer() ?: return null
+            l.name = "Skitse"
+            l.tint = 1
+            l.opacity = 0.6f
+            layerMetas.remove(l)
+            layerMetas.add(0, l)
+            sk = l
+        }
+        if (sk.locked) return null
+        if (!sk.visible) sk.visible = true
+        activeLayerId = sk.id
+        layersChanged()
+        return sk
+    }
+
     fun addLayer(light: Boolean = false): LayerMeta? {
         if (layerMetas.size >= MAX_LAYERS || pageW == 0) return null
         commitSelection()

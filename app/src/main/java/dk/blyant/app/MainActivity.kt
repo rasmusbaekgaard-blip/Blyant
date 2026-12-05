@@ -1381,9 +1381,13 @@ class MainActivity : BaseExportActivity() {
             onClose = { toggleReference() },
             onCamera = { takePhoto(REQ_CAM_REF) },
             onCopySketch = { bmp ->
+                drawing.commitSelection()
+                val sk = drawing.ensureSketchLayer()
+                if (sk == null) toast("Skitselaget er låst – skitsen sættes ind på det aktive lag")
+                updateButtons()
                 if (drawing.pasteFloating(bmp)) {
                     selectTool(ToolId.LASSO)
-                    toast("Skitsen er sat ind: flyt, skalér eller drej den – tryk Færdig, når den sidder rigtigt")
+                    toast("Skitsen er sat ind på skitselaget: flyt, skalér eller drej den – tryk Færdig, når den sidder rigtigt")
                 }
             },
             onUseAsUnderlay = { src ->
