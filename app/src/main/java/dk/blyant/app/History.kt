@@ -37,7 +37,9 @@ class FillAction(
     val tone: Float,
     val color: Int = 0,
     /** Huller i stregerne op til denne bredde (px) lukkes, så tonen ikke løber ud. */
-    val gap: Int = 0
+    val gap: Int = 0,
+    /** Stram grænse: tryk på hvidt fylder kun det hvide (ikke tidligere toner). */
+    val strict: Boolean = true
 ) : Action()
 
 object Fill {
@@ -100,7 +102,13 @@ object Fill {
         // Højlyslag: områder afgrænses af gennemsigtighed i stedet for lysstyrke
         fun key(p: Int) = if (light) 255 - ((p ushr 24) and 0xFF) else lum(p)
         val seed = key(px[seedIdx])
-        val tol = 40
+        // Trykkes der på (næsten) blankt papir, regnes kun (næsten) blankt med – ellers ville
+        // en lys, tidligere tone blive fyldt igen. Ældre toneflader gentages som før.
+        val tol = when {
+            !a.strict -> 40
+            seed >= 238 -> 12
+            else -> 30
+        }
         val open = BooleanArray(n) { kotlin.math.abs(key(px[it]) - seed) <= tol }
 
         // 1) Gør stregerne midlertidigt tykkere, så små huller lukkes
@@ -289,7 +297,7 @@ object MaskIO {
 }
 
 object History {
-    private const val VERSION = 5
+    private const val VERSION = 6
 
     fun write(out: OutputStream, actions: List<Action>) {
         val d = DataOutputStream(out.buffered())
@@ -335,6 +343,7 @@ object History {
                     d.writeInt(a.hardness); d.writeFloat(a.tone)
                     d.writeInt(a.color)
                     d.writeInt(a.gap)
+                    d.writeBoolean(a.strict)
                 }
             }
         }
@@ -379,7 +388,8 @@ object History {
                     FillAction(
                         d.readInt(), d.readFloat(), d.readFloat(), d.readInt(), d.readFloat(),
                         if (version >= 3) d.readInt() else 0,
-                        if (version >= 4) d.readInt() else 0
+                        if (version >= 4) d.readInt() else 0,
+                        if (version >= 6) d.readBoolean() else false
                     )
                 )
                 else -> return list
