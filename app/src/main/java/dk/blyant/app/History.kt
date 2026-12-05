@@ -42,6 +42,21 @@ class FillAction(
     val strict: Boolean = true
 ) : Action()
 
+/** Indsat billede (fx skitse fra referencevinduet) placeret med en matrix. */
+class PasteAction(val layer: Int, val image: Bitmap, val matrix: FloatArray) : Action()
+
+object Paste {
+    private val multiply = Paper.multiplyPaint()
+    private val normal = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+
+    fun apply(c: Canvas, a: PasteAction, light: Boolean) {
+        c.save()
+        c.concat(Matrix().apply { setValues(a.matrix) })
+        c.drawBitmap(a.image, 0f, 0f, if (light) normal else multiply)
+        c.restore()
+    }
+}
+
 object Fill {
     private fun lum(c: Int) = (((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)) / 10
 
@@ -297,7 +312,7 @@ object MaskIO {
 }
 
 object History {
-    private const val VERSION = 6
+    private const val VERSION = 7
 
     fun write(out: OutputStream, actions: List<Action>) {
         val d = DataOutputStream(out.buffered())
@@ -335,6 +350,16 @@ object History {
                     a.matrix.forEach { d.writeFloat(it) }
                     d.writeBoolean(a.copy)
                     d.writeBoolean(a.delete)
+                }
+                is PasteAction -> {
+                    d.writeByte(4)
+                    d.writeInt(a.layer)
+                    a.matrix.forEach { d.writeFloat(it) }
+                    val bos = java.io.ByteArrayOutputStream()
+                    a.image.compress(Bitmap.CompressFormat.PNG, 100, bos)
+                    val bytes = bos.toByteArray()
+                    d.writeInt(bytes.size)
+                    d.write(bytes)
                 }
                 is FillAction -> {
                     d.writeByte(3)
@@ -392,6 +417,15 @@ object History {
                         if (version >= 6) d.readBoolean() else false
                     )
                 )
+                4 -> {
+                    val layer = d.readInt()
+                    val m = FloatArray(9) { d.readFloat() }
+                    val n = d.readInt()
+                    val bytes = ByteArray(n)
+                    d.readFully(bytes)
+                    val img = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, n) ?: return list
+                    list.add(PasteAction(layer, img, m))
+                }
                 else -> return list
             }
         }

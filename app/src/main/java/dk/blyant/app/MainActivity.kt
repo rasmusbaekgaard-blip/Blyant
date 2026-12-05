@@ -1380,6 +1380,27 @@ class MainActivity : BaseExportActivity() {
             onPick = { pickReference() },
             onClose = { toggleReference() },
             onCamera = { takePhoto(REQ_CAM_REF) },
+            onCopySketch = { bmp ->
+                if (drawing.pasteFloating(bmp)) {
+                    selectTool(ToolId.LASSO)
+                    toast("Skitsen er sat ind: flyt, skalér eller drej den – tryk Færdig, når den sidder rigtigt")
+                }
+            },
+            onUseAsUnderlay = { src ->
+                val m = nb
+                if (m != null) {
+                    val copy = src.copy(Bitmap.Config.ARGB_8888, false)
+                    io.execute {
+                        val out = fitOnWhite(copy, m.width, m.height)
+                        copy.recycle()
+                        runOnUiThread {
+                            drawing.setUnderlay(out)
+                            drawing.underAlpha = 0.5f
+                            toast("Referencen er lagt som underlag (styrke under Lag)")
+                        }
+                    }
+                }
+            },
             onMoved = { x, y, ww, hh -> prefs.refX = x; prefs.refY = y; prefs.refW = ww; prefs.refH = hh }
         )
         val ww = if (prefs.refW > 0) prefs.refW else dp(360)

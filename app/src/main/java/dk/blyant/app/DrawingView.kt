@@ -482,6 +482,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val selMatrix = Matrix()
     private val selStartMatrix = Matrix()
     private var selCopy = false
+    /** Markeringen er et indsat billede (ikke løftet fra laget). */
+    private var selPaste = false
     private var selDrag = SEL_NONE
     private var selStartX = 0f
     private var selStartY = 0f
@@ -1111,6 +1113,58 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         invalidate()
     }
 
+    /**
+     * Indsæt et billede (fx skitse fra referencevinduet) som flydende markering,
+     * der kan flyttes, skaleres og drejes, før den lægges fast.
+     */
+    fun pasteFloating(bmp: Bitmap): Boolean {
+        commitSelection()
+        if (layerLockedMessage() || pageW == 0) { bmp.recycle(); return false }
+        selSrc = bmp
+        selRect = Rect(0, 0, bmp.width, bmp.height)
+        selPts = floatArrayOf(0f, 0f, bmp.width.toFloat(), 0f, bmp.width.toFloat(), bmp.height.toFloat(), 0f, bmp.height.toFloat())
+        selLayer = activeLayerId
+        val s = minOf(pageW * 0.6f / bmp.width, pageH * 0.6f / bmp.height, 4f)
+        selMatrix.setScale(s, s)
+        selMatrix.postTranslate((pageW - bmp.width * s) / 2f, (pageH - bmp.height * s) / 2f)
+        selCopy = false
+        selPaste = true
+        selBackup?.recycle(); selBackup = null
+        selActive = true
+        onSelectionChanged?.invoke(true)
+        onHistoryChanged?.invoke()
+        invalidateCaches()
+        return true
+    }
+
+    /** Læg det indsatte billede fast som én fortrydbar handling. */
+    private fun commitPaste(keepFloating: Boolean) {
+        val src = selSrc ?: return
+        val l = layers[selLayer] ?: return
+        val c = canvases[selLayer] ?: return
+        val m = FloatArray(9)
+        selMatrix.getValues(m)
+        val a = PasteAction(selLayer, if (keepFloating) src.copy(Bitmap.Config.ARGB_8888, false) else src, m)
+        val bounds = android.graphics.RectF(0f, 0f, src.width.toFloat(), src.height.toFloat())
+        selMatrix.mapRect(bounds)
+        val patch = Patch(selLayer).also { savePatchArea(it, bounds.left - 2, bounds.top - 2, bounds.right + 2, bounds.bottom + 2) }
+        Paste.apply(c, a, isLightLayer(selLayer))
+        actions.add(a)
+        clearRedo()
+        attachPatch(a, patch)
+        dirty = true
+        maybeCheckpoint(selLayer)
+        invalidateCaches()
+        if (!keepFloating) {
+            selSrc = null // ejes nu af handlingen
+            selPaste = false
+            endSelectionState()
+        } else {
+            selMatrix.postTranslate(30f, 30f)
+            onHistoryChanged?.invoke()
+        }
+    }
+
     /** Læg laget tilbage, som det var før markeringen blev løftet (hurtigt). */
     private fun restoreBeforeLift() {
         val b = selBackup
@@ -1119,6 +1173,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     fun commitSelection() {
         if (!selActive) return
+        if (selPaste) { commitPaste(keepFloating = false); return }
         restoreBeforeLift()
         if (!(selMatrix.isIdentity && !selCopy)) {
             val m = FloatArray(9)
@@ -1140,6 +1195,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     fun deleteSelection() {
         if (!selActive) return
+        if (selPaste) { selPaste = false; endSelectionState(); return }
         restoreBeforeLift()
         val a = TransformAction(selLayer, selPts, FloatArray(9).also { Matrix().getValues(it) }, false, true)
         val l = layers[selLayer]
@@ -1155,6 +1211,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     fun copySelection() {
         if (!selActive) return
+        if (selPaste) { commitPaste(keepFloating = true); return }
         selCopy = true
         restoreBeforeLift()
         selMatrix.postTranslate(30f, 30f)
@@ -1163,6 +1220,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun discardSelection() {
         if (!selActive) return
+        if (selPaste) { selPaste = false; endSelectionState(); return }
         restoreBeforeLift()
         selBackup?.recycle(); selBackup = null
         endSelectionState()
@@ -2117,6 +2175,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             is StrokeAction -> StrokePainter(brush, a.stroke, l, m, isLightLayer(id)).paintNew(c)
             is ClearAction -> { l.eraseColor(clearColor(id)); m?.eraseColor(0) }
             is TransformAction -> Transforms.apply(l, c, a, m, isLightLayer(id))
+            is PasteAction -> Paste.apply(c, a, isLightLayer(id))
             is FillAction -> Fill.apply(l, c, a, brush, isLightLayer(id))
         }
     }
@@ -2151,6 +2210,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         is StrokeAction -> a.layer
         is ClearAction -> a.layer
         is TransformAction -> a.layer
+        is PasteAction -> a.layer
         is FillAction -> a.layer
     }
 
@@ -2162,6 +2222,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 is StrokeAction -> StrokePainter(brush, a.stroke, bmp, mask, isLightLayer(layer)).paintNew(c)
                 is ClearAction -> { bmp.eraseColor(clearColor(layer)); mask?.eraseColor(0) }
                 is TransformAction -> Transforms.apply(bmp, c, a, mask, isLightLayer(layer))
+                is PasteAction -> Paste.apply(c, a, isLightLayer(layer))
                 is FillAction -> Fill.apply(bmp, c, a, brush, isLightLayer(layer))
             }
         }
