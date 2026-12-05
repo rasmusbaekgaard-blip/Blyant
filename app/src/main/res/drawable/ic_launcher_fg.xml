@@ -1,12 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+
+    <!-- Grafitstreg, der slynger sig ud fra spidsen -->
+    <path
+        android:pathData="M37,72 C44,79 55,66 64,70 C71,73 74,78 80,74"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#E6F3EFE6"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M37,72 C44,79 55,66 64,70"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#66FFFFFF"
+        android:fillColor="#00000000" />
+
     <!-- Blyant på skrå -->
-    <group android:rotation="45" android:pivotX="54" android:pivotY="54">
-        <path android:fillColor="#F2C230" android:pathData="M48,28 L60,28 L60,70 L48,70 Z" />
-        <path android:fillColor="#E8A0A0" android:pathData="M48,22 L60,22 L60,28 L48,28 Z" />
-        <path android:fillColor="#E9D3A8" android:pathData="M48,70 L60,70 L54,82 Z" />
-        <path android:fillColor="#222222" android:pathData="M52,78 L56,78 L54,82 Z" />
+    <group android:pivotX="54" android:pivotY="54" android:rotation="45"
+        android:scaleX="0.78" android:scaleY="0.78">
+        <!-- skygge -->
+        <path android:pathData="M48.5,15 h15 v50 l-7.5,15 l-7.5,-15 z" android:fillColor="#40000000" />
+        <!-- viskelæder -->
+        <path android:pathData="M46,10 h14 v8 h-14 z" android:fillColor="#FFE07A7A" />
+        <path android:pathData="M46,10 h14 v2.5 h-14 z" android:fillColor="#FFEFA0A0" />
+        <!-- metalkrave -->
+        <path android:pathData="M45.5,18 h15 v7 h-15 z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="45.5" android:startY="0" android:endX="60.5" android:endY="0">
+                    <item android:offset="0" android:color="#FF9AA3AE" />
+                    <item android:offset="0.45" android:color="#FFE9EDF2" />
+                    <item android:offset="1" android:color="#FF8A93A0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M45.5,20.5 h15 v0.8 h-15 z M45.5,22.8 h15 v0.8 h-15 z" android:fillColor="#668A93A0" />
+        <!-- træskaft med tre facetter -->
+        <path android:pathData="M46,25 h4.7 v39 h-4.7 z" android:fillColor="#FFF0B23A" />
+        <path android:pathData="M50.7,25 h4.6 v39 h-4.6 z" android:fillColor="#FFFFCC5C" />
+        <path android:pathData="M55.3,25 h4.7 v39 h-4.7 z" android:fillColor="#FFD9951F" />
+        <!-- spidset træ -->
+        <path android:pathData="M46,64 h14 l-7,14 z" android:fillColor="#FFF1D9AE" />
+        <path android:pathData="M46,64 l2.33,0 l-2.33,0 z M48.33,64 l2.33,2.2 l2.34,-2.2 l2.33,2.2 l2.34,-2.2 l2.33,2.2 v-2.2 z" android:fillColor="#FFE3C48E" />
+        <!-- grafit -->
+        <path android:pathData="M50.2,73.6 h5.6 l-2.8,5.6 z" android:fillColor="#FF2B2B2B" />
     </group>
 </vector>

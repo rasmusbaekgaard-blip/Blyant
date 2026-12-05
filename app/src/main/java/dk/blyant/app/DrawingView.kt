@@ -295,6 +295,120 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         checkpoints.clear()
         sinceCheckpoint.clear()
     }
+
+    // ---------- Hurtig fortryd: felter gemt før hver handling ----------
+
+    /** Kopier af de felter (256 × 256), en handling har ændret – som de så ud før. */
+    private class Patch(val layer: Int) {
+        val tiles = HashMap<Int, Bitmap>()
+        val maskTiles = HashMap<Int, Bitmap>()
+        var bytes = 0L
+        fun recycle() {
+            tiles.values.forEach { it.recycle() }
+            maskTiles.values.forEach { it.recycle() }
+            tiles.clear(); maskTiles.clear()
+        }
+    }
+
+    private val patches = java.util.IdentityHashMap<Action, Patch>()
+    /** Ved fortryd: (før-felter, efter-felter), så gendan også er øjeblikkelig. */
+    private val redoPatches = java.util.IdentityHashMap<Action, Pair<Patch, Patch>>()
+    private var currentPatch: Patch? = null
+    private var selBackup: Patch? = null
+    private var patchBytes = 0L
+    private val patchBudget = 140L * 1024 * 1024
+    private val ptSize = 256
+
+    private fun tilesAcross() = (pageW + ptSize - 1) / ptSize
+    private fun tilesDown() = (pageH + ptSize - 1) / ptSize
+
+    /** Gem (én gang pr. handling) de felter, der ligger i området – før de ændres. */
+    private fun savePatchArea(p: Patch, l: Float, t: Float, r: Float, b: Float) {
+        val bmp = layers[p.layer] ?: return
+        val mask = masks[p.layer]
+        val nx = tilesAcross()
+        val x0 = (l / ptSize).toInt().coerceIn(0, nx - 1)
+        val x1 = (r / ptSize).toInt().coerceIn(0, nx - 1)
+        val y0 = (t / ptSize).toInt().coerceIn(0, tilesDown() - 1)
+        val y1 = (b / ptSize).toInt().coerceIn(0, tilesDown() - 1)
+        try {
+            for (ty in y0..y1) for (tx in x0..x1) {
+                val idx = ty * nx + tx
+                if (p.tiles.containsKey(idx)) continue
+                val x = tx * ptSize
+                val y = ty * ptSize
+                val w = minOf(ptSize, pageW - x)
+                val h = minOf(ptSize, pageH - y)
+                p.tiles[idx] = Bitmap.createBitmap(bmp, x, y, w, h)
+                p.bytes += w.toLong() * h * 4
+                if (mask != null) {
+                    p.maskTiles[idx] = Bitmap.createBitmap(mask, x, y, w, h)
+                    p.bytes += w.toLong() * h
+                }
+            }
+        } catch (e: OutOfMemoryError) {
+            dropAllPatches()
+            p.recycle()
+            p.bytes = -1 // ugyldig: fortryd falder tilbage til gentegning
+        }
+    }
+
+    private fun savePatchAll(p: Patch) = savePatchArea(p, 0f, 0f, pageW.toFloat(), pageH.toFloat())
+
+    private fun restorePatch(p: Patch) {
+        val c = canvases[p.layer] ?: return
+        val mask = masks[p.layer]
+        val mc = mask?.let { Canvas(it) }
+        val nx = tilesAcross()
+        for ((idx, tile) in p.tiles) {
+            val x = (idx % nx) * ptSize
+            val y = (idx / nx) * ptSize
+            c.drawBitmap(tile, x.toFloat(), y.toFloat(), copyPaint)
+            p.maskTiles[idx]?.let { mc?.drawBitmap(it, x.toFloat(), y.toFloat(), copyPaint) }
+            if (p.layer == activeLayerId) markDirty(x.toFloat(), y.toFloat(), (x + tile.width - 1).toFloat(), (y + tile.height - 1).toFloat())
+        }
+        if (p.layer != activeLayerId) backdropDirty = true
+        invalidate()
+    }
+
+    /** Samme felter som p, men med det nuværende indhold. */
+    private fun capturePatch(p: Patch): Patch {
+        val q = Patch(p.layer)
+        val nx = tilesAcross()
+        for (idx in p.tiles.keys) {
+            val x = (idx % nx) * ptSize
+            val y = (idx / nx) * ptSize
+            savePatchArea(q, x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat())
+            if (q.bytes < 0) break
+        }
+        return q
+    }
+
+    private fun attachPatch(a: Action, p: Patch?) {
+        if (p == null || p.bytes <= 0) { p?.recycle(); return }
+        patches[a] = p
+        patchBytes += p.bytes
+        // Hold hukommelsen nede: ældste handlinger mister deres felter først
+        var i = 0
+        while (patchBytes > patchBudget && i < actions.size) {
+            patches.remove(actions[i])?.let { patchBytes -= it.bytes; it.recycle() }
+            i++
+        }
+    }
+
+    private fun clearRedo() {
+        redoStack.clear()
+        redoPatches.values.forEach { (a, b) -> a.recycle(); b.recycle() }
+        redoPatches.clear()
+    }
+
+    private fun dropAllPatches() {
+        patches.values.forEach { it.recycle() }
+        patches.clear()
+        redoPatches.values.forEach { (a, b) -> a.recycle(); b.recycle() }
+        redoPatches.clear()
+        patchBytes = 0
+    }
     private var basesDirty = false
 
     val canUndo get() = (actions.isNotEmpty() || selActive) && current == null
@@ -455,7 +569,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         under?.recycle()
         clearCheckpoints()
         actions.clear()
-        redoStack.clear()
+        clearRedo()
+        dropAllPatches()
+        currentPatch?.recycle(); currentPatch = null
+        selBackup?.recycle(); selBackup = null
 
         freeCaches()
         backdropFailed = false
@@ -564,7 +681,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             bases[l.id] = nb
             maskBases[l.id] = mb
         }
-        repeat(k) { actions.removeAt(0) }
+        repeat(k) { patches.remove(actions[0])?.let { patchBytes -= it.bytes; it.recycle() }; actions.removeAt(0) }
         clearCheckpoints()
         basesDirty = true
     }
@@ -679,6 +796,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         bases.remove(id)?.recycle()
         masks.remove(id)?.recycle()
         maskBases.remove(id)?.recycle()
+        dropAllPatches()
         actions.removeAll { layerOf(it) == id }
         redoStack.removeAll { layerOf(it) == id }
         clearCheckpoints()
@@ -968,6 +1086,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val path = Transforms.pathOf(pts)
         val r = Transforms.boundsOf(path, l.width, l.height)
         if (r.width() < 4 || r.height() < 4) return
+        selBackup?.recycle()
+        selBackup = Patch(activeLayerId).also { savePatchArea(it, r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat()) }
         selSrc = Transforms.extract(l, path, r)
         if (isLightLayer(activeLayerId)) Transforms.clearArea(c, path) else Transforms.eraseArea(c, path)
         masks[activeLayerId]?.let { Transforms.clearArea(Canvas(it), path) }
@@ -991,9 +1111,15 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         invalidate()
     }
 
+    /** Læg laget tilbage, som det var før markeringen blev løftet (hurtigt). */
+    private fun restoreBeforeLift() {
+        val b = selBackup
+        if (b != null && b.bytes > 0) restorePatch(b) else redrawLayer(selLayer)
+    }
+
     fun commitSelection() {
         if (!selActive) return
-        redrawLayer(selLayer)
+        restoreBeforeLift()
         if (!(selMatrix.isIdentity && !selCopy)) {
             val m = FloatArray(9)
             selMatrix.getValues(m)
@@ -1002,22 +1128,27 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             val c = canvases[selLayer]
             if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer], isLightLayer(selLayer))
             actions.add(a)
-            redoStack.clear()
+            clearRedo()
+            attachPatch(a, selBackup)
+            selBackup = null
             dirty = true
             maybeCheckpoint(selLayer)
         }
+        selBackup?.recycle(); selBackup = null
         endSelectionState()
     }
 
     fun deleteSelection() {
         if (!selActive) return
-        redrawLayer(selLayer)
+        restoreBeforeLift()
         val a = TransformAction(selLayer, selPts, FloatArray(9).also { Matrix().getValues(it) }, false, true)
         val l = layers[selLayer]
         val c = canvases[selLayer]
         if (l != null && c != null) Transforms.apply(l, c, a, masks[selLayer], isLightLayer(selLayer))
         actions.add(a)
-        redoStack.clear()
+        clearRedo()
+        attachPatch(a, selBackup)
+        selBackup = null
         dirty = true
         endSelectionState()
     }
@@ -1025,14 +1156,15 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     fun copySelection() {
         if (!selActive) return
         selCopy = true
-        redrawLayer(selLayer)
+        restoreBeforeLift()
         selMatrix.postTranslate(30f, 30f)
         invalidate()
     }
 
     private fun discardSelection() {
         if (!selActive) return
-        redrawLayer(selLayer)
+        restoreBeforeLift()
+        selBackup?.recycle(); selBackup = null
         endSelectionState()
     }
 
@@ -1254,6 +1386,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         current = st
         currentLayer = activeLayerId
         dirtyFrom = 0
+        currentPatch?.recycle()
+        currentPatch = Patch(activeLayerId)
         painter = StrokePainter(brush, st, layer, masks[activeLayerId], isLightLayer(activeLayerId))
         activePointerId = e.getPointerId(i)
         currentIsPen = pen
@@ -1341,10 +1475,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val d = toDoc(e.getX(i), e.getY(i))
         if (d[0] < 0 || d[1] < 0 || d[0] >= pageW || d[1] >= pageH) return
         val a = FillAction(activeLayerId, d[0], d[1], hardness, fillTone, color, fillGap)
+        val patch = Patch(activeLayerId).also { savePatchAll(it) }
         Fill.apply(l, c, a, brush, isLightLayer(activeLayerId))
         invalidateCaches()
         actions.add(a)
-        redoStack.clear()
+        clearRedo()
+        attachPatch(a, patch)
         dirty = true
         maybeCheckpoint(activeLayerId)
         onHistoryChanged?.invoke()
@@ -1693,7 +1829,18 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             k += 3
         }
         current = ns
-        redrawLayer(currentLayer)
+        val cp = currentPatch
+        if (cp != null && cp.bytes >= 0) {
+            restorePatch(cp)
+            var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+            for (i in 0 until ns.count) {
+                l = minOf(l, ns.xs[i]); r = maxOf(r, ns.xs[i]); t = minOf(t, ns.ys[i]); b = maxOf(b, ns.ys[i])
+            }
+            val pad = ns.size * 14f + 12f
+            if (ns.sym != 0) savePatchAll(cp) else savePatchArea(cp, l - pad, t - pad, r + pad, b + pad)
+            if (currentLayer == activeLayerId) markDirty(l - pad, t - pad, r + pad, b + pad)
+        } else redrawLayer(currentLayer)
+        dirtyFrom = ns.count
         val layer = layers[currentLayer] ?: return
         painter = StrokePainter(brush, ns, layer, masks[currentLayer], isLightLayer(currentLayer)).also { p -> canvases[currentLayer]?.let { p.paintNew(it) } }
         snapped = true
@@ -1826,27 +1973,41 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private fun paintCurrent() {
         val c = canvases[currentLayer] ?: return
         val st = current
-        painter?.paintNew(c)
-        if (st == null || currentLayer != activeLayerId) { invalidateCaches(); return }
-        if (st.sym != 0) { tileDirty.fill(true); dirtyFrom = st.count; return }
+        if (st == null) { painter?.paintNew(c); invalidateCaches(); return }
         if (dirtyFrom > st.count) dirtyFrom = 0
         val from = (dirtyFrom - 1).coerceAtLeast(0)
-        if (from >= st.count) return
+        if (from >= st.count) { painter?.paintNew(c); return }
         var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
         for (i in from until st.count) {
             l = minOf(l, st.xs[i]); r = maxOf(r, st.xs[i])
             t = minOf(t, st.ys[i]); b = maxOf(b, st.ys[i])
         }
-        val pad = st.size * 7f + 8f
-        markDirty(l - pad, t - pad, r + pad, b + pad)
+        // Radius kan blive stor (skrå grafitstift, kulstøv) – derfor rigelig margen
+        val pad = st.size * 14f + 12f
+        // Gem felterne FØR de ændres, så fortryd blot kan lægge dem tilbage
+        currentPatch?.let { p ->
+            if (p.bytes >= 0) {
+                if (st.sym != 0) savePatchAll(p) else savePatchArea(p, l - pad, t - pad, r + pad, b + pad)
+            }
+        }
+        painter?.paintNew(c)
         dirtyFrom = st.count
+        if (currentLayer != activeLayerId) { invalidateCaches(); return }
+        if (st.sym != 0) { tileDirty.fill(true); invalidate(); return }
+        markDirty(l - pad, t - pad, r + pad, b + pad)
     }
 
     private fun finishStroke() {
         removeCallbacks(holdRunnable)
         removeCallbacks(pipetteRunnable)
-        current?.let { if (it.count > 0) actions.add(StrokeAction(it, currentLayer)) }
-        redoStack.clear()
+        val st = current
+        if (st != null && st.count > 0) {
+            val a = StrokeAction(st, currentLayer)
+            actions.add(a)
+            clearRedo()
+            attachPatch(a, currentPatch)
+        } else currentPatch?.recycle()
+        currentPatch = null
         current = null
         painter = null
         snapped = false
@@ -1870,7 +2031,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         perspState = PERSP_NONE
         activePointerId = MotionEvent.INVALID_POINTER_ID
         cursorVisible = false
-        redrawLayer(l)
+        val cp = currentPatch
+        currentPatch = null
+        if (cp != null && cp.bytes >= 0) { restorePatch(cp); cp.recycle() } else { cp?.recycle(); redrawLayer(l) }
         onHistoryChanged?.invoke()
     }
 
@@ -1910,7 +2073,16 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 m.pollLastEntry()?.value?.let { (x, y) -> x.recycle(); y?.recycle() }
             }
         }
-        redrawLayer(layerOf(a))
+        val p = patches.remove(a)
+        if (p != null) {
+            // Øjeblikkelig: læg de gemte felter tilbage (ingen gentegning)
+            patchBytes -= p.bytes
+            val after = capturePatch(p)
+            restorePatch(p)
+            if (after.bytes > 0) redoPatches[a] = p to after else { after.recycle(); p.recycle() }
+        } else {
+            redrawLayer(layerOf(a))
+        }
         dirty = true
         invalidate()
         onHistoryChanged?.invoke()
@@ -1920,7 +2092,16 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (!canRedo) return
         val a = redoStack.removeAt(redoStack.size - 1)
         actions.add(a)
-        applyAction(a)
+        val pair = redoPatches.remove(a)
+        if (pair != null) {
+            restorePatch(pair.second)
+            pair.second.recycle()
+            attachPatch(a, pair.first)
+        } else {
+            val before = Patch(layerOf(a)).also { savePatchAll(it) }
+            applyAction(a)
+            attachPatch(a, before)
+        }
         dirty = true
         invalidate()
         onHistoryChanged?.invoke()
@@ -1950,8 +2131,11 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         val last = actions.lastOrNull()
         if (last is ClearAction && last.layer == id) return
-        actions.add(ClearAction(id))
-        redoStack.clear()
+        val a = ClearAction(id)
+        val before = Patch(id).also { savePatchAll(it) }
+        actions.add(a)
+        clearRedo()
+        attachPatch(a, before)
         layers[id]?.eraseColor(clearColor(id))
         masks[id]?.eraseColor(0)
         dirty = true
