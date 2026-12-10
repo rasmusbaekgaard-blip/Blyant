@@ -553,11 +553,37 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     }
 
     fun setBlankPage(w: Int, h: Int, page: PageMeta) {
-        val map = page.layers.associate { it.id to blank(w, h) }
+        // Højlys-/farvelag er gennemsigtige; almindelige lag er hvide
+        val map = page.layers.associate {
+            it.id to if (it.isLight) Bitmap.createBitmap(max(w, 1), max(h, 1), Bitmap.Config.ARGB_8888) else blank(w, h)
+        }
         setPage(PageBitmaps(map, null), page)
     }
 
+    /**
+     * Reparation: et gennemsigtigt lag (Højlys/farvelag), der ved en fejl er blevet helt
+     * hvidt og dækkende, skjuler alt under sig. Har laget ikke én eneste gennemsigtig pixel,
+     * gøres de rent hvide pixels gennemsigtige igen. Returnerer true, hvis der blev repareret.
+     */
+    private fun repairLightLayer(b: Bitmap): Boolean {
+        if (!b.isMutable) return false
+        val w = b.width
+        val h = b.height
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            b.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) if ((row[x] ushr 24) != 0xFF) return false
+        }
+        for (y in 0 until h) {
+            b.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) if (row[x] == -1) row[x] = 0
+            b.setPixels(row, 0, w, 0, y, w, 1)
+        }
+        return true
+    }
+
     fun setPage(pb: PageBitmaps, page: PageMeta) {
+        var repaired = false
         removeCallbacks(holdRunnable)
         discardSelection()
         current = null
@@ -586,7 +612,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         for (l in layerMetas) {
             val src = pb.layers[l.id]
             val b = if (src != null && src.width == pageW && src.height == pageH) mutable(src)
-            else { src?.recycle(); blank(pageW, pageH) }
+            else {
+                src?.recycle()
+                if (l.isLight) Bitmap.createBitmap(pageW, pageH, Bitmap.Config.ARGB_8888) else blank(pageW, pageH)
+            }
+            if (l.isLight && repairLightLayer(b)) {
+                repaired = true
+                onMessage?.invoke("Et hvidt dækkende lag (\"${l.name}\") skjulte tegningen – det er gjort gennemsigtigt igen")
+            }
             layers[l.id] = b
             canvases[l.id] = Canvas(b)
             val m = pb.masks[l.id]
@@ -595,7 +628,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         val pbBases = pb.bases
         if (pbBases != null && pb.actions.isNotEmpty() && layerMetas.all { pbBases.containsKey(it.id) }) {
-            bases.putAll(pbBases)
+            val fixed = HashMap(pbBases)
+            for (l in layerMetas) if (l.isLight) {
+                val src = fixed[l.id] ?: continue
+                val m = if (src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true).also { src.recycle() }
+                if (repairLightLayer(m)) { repaired = true; basesDirty = true }
+                fixed[l.id] = m
+            }
+            bases.putAll(fixed)
             actions.addAll(pb.actions)
             for (l in layerMetas) {
                 maskBases[l.id] = pb.maskBases?.get(l.id) ?: MaskIO.blank(pageW, pageH)
@@ -620,6 +660,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         grain = page.grain
         underAlpha = page.underAlpha
         dirty = false
+        if (repaired) { dirty = true; basesDirty = true }
         locked = false
         if (ruler.visible && !ruler.isPlacedFor(pageW, pageH)) ruler.place(pageW, pageH)
         if (perspective > 0 && vpFor != "${pageW}x$pageH") placeVps(pageW, pageH)
